@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import k401  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from k401 import cli, errors, match, paydays, plan as planner, report, schedule  # noqa: E402
+
+k401 = SimpleNamespace(**{k: v for m in (cli, errors, match, paydays, planner, report, schedule) for k, v in vars(m).items() if k[0] != "_"})
 
 BASE = {"--income": "150000", "--frequency": "biweekly", "--left": "26", "--max-pct": "75",
         "--match": "100c:5%", "--irs-max": "24500"}

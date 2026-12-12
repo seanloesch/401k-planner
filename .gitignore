@@ -1,2 +1,8 @@
 __pycache__/
 .pytest_cache/
+.hypothesis/
+.coverage
+.venv/
+
+# Your own settings hold your salary. Never commit them.
+my-*.toml
