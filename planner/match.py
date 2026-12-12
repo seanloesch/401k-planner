@@ -1,7 +1,35 @@
 """The employer match."""
 import re
 
-from k401.errors import EPS, InputError
+from planner.errors import EPS, InputError
+
+
+def parse_match(text, name="match"):
+    """Return (tiers, rate_known). Each tier is (percent of pay, match rate)."""
+    text = str(text).replace(" ", "").lower()
+    if text == "none":
+        return [], True
+    if re.fullmatch(r"\d{1,9}%?", text):
+        return [(tier_width(text.rstrip("%"), name), 1.0)], False
+    tiers = []
+    for part in text.split("+"):
+        found = re.fullmatch(r"(\d{1,9}(?:\.\d{1,9})?)c:(\d{1,9})%", part)
+        if not found:
+            raise InputError(f"{name} must look like 100c:3%+50c:2%, 5%, or none; got '{text}'")
+        cents, width = found.groups()
+        tiers.append((tier_width(width, name), float(cents) / 100))
+    rates = [rate for _, rate in tiers]
+    if min(rates) == 0:
+        raise InputError(f"{name}: cents must be above zero")
+    if rates != sorted(rates, reverse=True):
+        raise InputError(f"{name}: cents must not rise, for example 100c:3%+50c:2%")
+    return tiers, True
+
+
+def tier_width(text, name):
+    if not 1 <= int(text) <= 100:
+        raise InputError(f"{name}: percent of pay must be 1-100, got {text}")
+    return int(text)
 
 
 def min_percent(tiers):
@@ -56,3 +84,12 @@ def full_match_checks(pays, contributions, tiers, true_up):
             pay_so_far, put_in = pay, contribution
         count += put_in >= pay_so_far * need - EPS
     return count
+
+
+def eligible_pay(pays, before, limit):
+    """The part of each paycheck the match may count, once pay so far this year reaches the IRS limit."""
+    found = []
+    for pay in pays:
+        found.append(min(pay, max(0.0, limit - before)))
+        before += pay
+    return found

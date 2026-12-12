@@ -1,0 +1,21 @@
+[project]
+name = "planner"
+version = "2.0.0"
+description = "Plan 401(k) elections for the most profit: employer match plus investment growth"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []
+
+[dependency-groups]
+dev = ["hypothesis", "pytest", "pytest-cov"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+
+[tool.coverage.run]
+source = ["planner"]
+branch = true

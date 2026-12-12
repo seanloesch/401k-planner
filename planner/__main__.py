@@ -1,5 +1,5 @@
 import sys
 
-from k401.cli import main
+from planner.cli import main
 
 sys.exit(main())

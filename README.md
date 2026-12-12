@@ -4,75 +4,185 @@ A command-line tool that tells you what percentage of each remaining paycheck to
 the most profit: employer match plus investment growth.
 
 Many plans match each paycheck separately. If you reach the IRS maximum early and your contributions stop, the match
-stops too. This tool invests as early as it can while keeping enough room to earn the match on every paycheck.
+stops too. This tool invests as early as it can while keeping enough room to earn the match on every paycheck. It can
+also estimate your take-home pay, keep it above a minimum, and compare traditional, Roth and after-tax contributions.
 
 ## Use
 
-Needs Python 3 (tested on 3.14). There is nothing else to install.
+Needs Python 3.11 or later. There is nothing else to install.
+
+1. Copy `example.toml` to `my-plan.toml` and put in your own numbers. Git ignores files named `my-*.toml`, so your
+   salary stays on your computer.
+2. Run it:
 
 ```
-python k401.py --income 100000 --frequency biweekly --next-payday 2027-01-15 --irs-max 25500 --max-pct 50 --match 100c:3%+50c:2%
+python -m planner my-plan.toml
 ```
 
-```
+For `example.toml`, a salary of 85,000, it starts with what to set and when:
+
+```text
 Set your contribution to:
-  Paychecks 1-11 (2027-01-15 to 2027-06-04): 50%
-  Paycheck 12 (2027-06-18): 43%
-  Paychecks 13-26 (2027-07-02 to 2027-12-31): 5%
+  Paychecks 1-8 (2027-01-15 to 2027-04-23): 49% traditional
+  Paycheck 9 (2027-05-07): 30% traditional + 19% Roth
+  Paychecks 10-14 (2027-05-21 to 2027-07-16): 49% Roth
+  Paycheck 15 (2027-07-30): 39% Roth
+  Paychecks 16-26 (2027-08-13 to 2027-12-31): 5% Roth
+Room left unused: $0.00
 ```
 
-It also prints every paycheck and compares the result with two other schedules. For this example, at a 7% yearly return:
+Then it lists every paycheck, compares the schedule with two others, and shows when traditional beats Roth:
 
-| Schedule | Match | Growth | Profit |
-|---|---|---|---|
-| Recommended | $4,000 | $1,371 | $5,371 |
-| Maximum, then zero | $2,154 | $1,391 | $3,544 |
-| Even all year | $4,000 | $990 | $4,990 |
+```text
+         Schedule        You     Match  Later true-up  Full-match checks   Growth*   Profit*
+      recommended  25,500.00  3,400.00           0.00              26/26  1,281.09  4,681.09
+maximum then zero  25,500.00  2,092.31           0.00              16/26  1,290.32  3,382.63
+             even  25,500.00  3,400.00           0.00              26/26    961.21  4,361.21
+```
 
-## What to enter
+```text
+Traditional dollars  Tax saved now  Better than Roth if your retirement tax rate is
+    first 13,775.00            26%                                     below 22.61%
+     next 11,725.00            16%                                     below 13.92%
+```
 
-| Option | Meaning |
+To try a value without editing the file, use `--set`. It can be repeated. `--json` prints JSON.
+
+```
+python -m planner my-plan.toml --set pay.salary=90000 --set growth.yearly_return=-20
+```
+
+## Settings
+
+Only `[pay]` and `[plan]` are required. Percents are plain numbers: `22` means 22%.
+
+### [pay]
+
+| Setting | Meaning |
 |---|---|
-| `--income` | Yearly base salary, without bonuses |
-| `--frequency` | `weekly`, `biweekly`, `semimonthly` or `monthly` |
-| `--next-payday` | First payday a change can still reach. Or give a count with `--left` |
-| `--irs-max` | IRS maximum for your own contributions this year, including any catch-up amount |
-| `--max-pct` | The most your plan lets you contribute per paycheck, in percent |
-| `--match` | Your employer's match, described below |
-| `--ytd` | What you have already contributed this year, at all employers |
-| `--bonus 5:20000` | Adds 20,000 to the 5th remaining paycheck |
-| `--raise 14:110000` | Changes your salary from the 14th remaining paycheck |
-| `--true-up` | Whether your plan repays missed match: `none`, `year-end` or `every-check` |
-| `--return` | Assumed yearly return, default 7. Use a negative number to see a falling year |
-| `--json` | Prints JSON |
+| `salary` | Yearly base salary before tax, without bonuses |
+| `frequency` | `weekly`, `biweekly`, `semimonthly` or `monthly` |
+| `next_payday` | The first payday a change can still reach. Changes often take one or two paychecks |
+| `paychecks_left` | Use this instead of `next_payday` to count the paychecks yourself |
+| `contributed_so_far` | What you have contributed this year at all employers, traditional plus Roth |
+| `bonuses` | A list such as `[{ date = 2027-03-12, amount = 8000 }]`. The date must be a payday |
+| `raises` | A list such as `[{ date = 2027-07-01, salary = 105000 }]`. It starts on the next payday |
 
-Your plan's rules page or Summary Plan Description has the maximum percent, the match and any true-up.
+With `paychecks_left`, write `paycheck = 5` in place of `date`.
 
-### Match
+### [plan]
 
-Write the cents your employer adds per dollar, then the percent of pay it covers. Join steps with `+`.
+Your plan's rules page or Summary Plan Description has `max_percent`, `match` and `true_up`. The IRS publishes the
+limits each autumn.
 
-- `100c:3%+50c:2%`: 100 cents on the dollar for the first 3% of pay, then 50 cents for the next 2%
-- `50c:6%`: 50 cents on the dollar for the first 6%
-- `5%`: you only know the minimum for the full match
-- `none`: no match
+| Setting | Meaning |
+|---|---|
+| `irs_max` | IRS limit on your own contributions this year, including any catch-up amount |
+| `pay_limit` | IRS limit on the pay a match may count |
+| `max_percent` | The most your plan takes from a paycheck, all contribution types together |
+| `match` | Your employer's match, described below |
+| `true_up` | Whether the plan repays missed match: `none`, `year-end` or `every-check` |
+| `total_limit` | IRS limit on your contributions plus your employer's. Needed only for after-tax contributions |
+| `matched_so_far` | Employer match already paid this year. Counts toward `total_limit` |
+
+For the match, write the cents your employer adds per dollar, then the percent of pay it covers. Join steps with `+`.
+
+- `"100c:3%+50c:2%"`: 100 cents on the dollar for the first 3% of pay, then 50 cents for the next 2%
+- `"50c:6%"`: 50 cents on the dollar for the first 6%
+- `"5%"`: you only know the minimum for the full match
+- `"none"`: no match
+
+### [contributions]
+
+| Setting | Meaning |
+|---|---|
+| `type` | `roth`, `traditional`, or `best`, which splits them using your `[retirement]` guess |
+| `traditional_so_far` | How much of `contributed_so_far` was traditional |
+| `after_tax` | Extra after-tax dollars to contribute this year, beyond the IRS maximum. Assumed to earn no match |
+| `after_tax_converted_to_roth` | `true` if your plan converts them to Roth, so the growth is never taxed |
+
+### [growth]
+
+| Setting | Meaning |
+|---|---|
+| `yearly_return` | Assumed return this year, default 7. Use a negative number to see a falling year |
+
+### [tax]
+
+The tool has no tax tables. It asks for the rates that apply to you, which you look up once a year. Add federal and
+state rates together.
+
+| Setting | Meaning |
+|---|---|
+| `rate` | Percent on your top dollars of income |
+| `dollars_at_rate` | How many of your dollars are in that bracket, before any traditional contributions |
+| `next_rate` | Percent in the bracket below |
+
+To find them:
+
+1. Taxable income is your yearly pay, less deductions taken before tax (not your 401(k)), less the standard deduction.
+   On a joint return, use both incomes.
+2. Find it in the IRS brackets for the year. The IRS announces them each autumn; search irs.gov for "tax inflation
+   adjustments". Your bracket's rate is `rate`, and the one below is `next_rate`.
+3. `dollars_at_rate` is your taxable income minus the amount where your bracket starts.
+4. Add your state's rate to both. If your state taxes traditional 401(k) contributions, leave it out.
+
+For the 2027 example: 85,000 less 2,600 of premiums less 16,600 is 65,800. Single filers pay 22% above 52,025 and 12%
+below it. So 13,775 dollars are at 22%, and a 4% state tax makes the rates 26 and 16.
+
+With only `rate`, every dollar is treated as being in your top bracket. Large traditional contributions then look
+better than they are.
+
+### [paycheck]
+
+From one recent regular pay stub, without a bonus. This adds take-home pay to the plan. It needs `[tax]`.
+
+| Setting | Meaning |
+|---|---|
+| `take_home` | What reached your bank account |
+| `contributed_percent` | The percent you were contributing on that stub |
+| `contributed_type` | `roth` or `traditional` |
+| `minimum` | Never plan a paycheck that leaves less than this |
+
+### [retirement]
+
+| Setting | Meaning |
+|---|---|
+| `tax_rate` | Your guess at the tax rate, federal plus state, on withdrawals |
+| `years_away` | Years until you withdraw |
+| `yearly_return` | Assumed return until then, default 7 |
+| `gains_tax_rate` | Tax on gains in an ordinary account, default 15 |
+
+## How it decides
+
+- **When:** each 1% of each paycheck is valued at what it would be worth at year-end, match and growth included. The
+  most valuable ones are filled first. Tax is not part of this, because your tax for the year does not depend on when
+  you contribute.
+- **Which type:** traditional saves tax at today's rate, Roth saves it at your rate in retirement. The plan already
+  contributes all it can, so the tax that traditional saves is assumed to be invested in an ordinary account.
 
 ## Limits
 
-- It does not work out taxes or take-home pay. Lower `--max-pct` if you need more of each paycheck.
-- It does not model a yearly dollar cap on the match.
+- Take-home pay is an estimate. It starts from your pay stub and your two tax rates. Bonuses and raises are taxed at
+  your top rate, and Social Security is not stopped at its yearly limit.
+- Contributions that reach down past two tax brackets are treated as if they stayed in the second.
+- The traditional or Roth answer rests on your guess at a future tax rate. Nobody knows that rate.
+- It does not model a yearly dollar cap on the match, dividends in the ordinary account, IRAs or HSAs.
 - Paydays are not moved for weekends or holidays. It warns you when that could change the tax year.
 - Returns are an assumption. Investing early loses to even contributions in a falling year.
 - It does not know about debt, emergency savings or a job change later in the year.
 
-This is a calculator, not financial advice.
+This is a calculator, not financial or tax advice.
 
 ## Tests
 
+With [uv](https://docs.astral.sh/uv/):
+
 ```
-python -m pip install pytest
-python -m pytest
+uv run pytest
 ```
+
+The schedule tests compare against every possible schedule on small cases.
 
 ## License
 
