@@ -3,6 +3,7 @@ import json
 import random
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -139,6 +140,66 @@ def test_tiny_match_loses_to_early_growth():
     assert any("on purpose" in w for w in result["warnings"])
 
 
+# Paydays
+
+def dated(first, *extra, **changes):
+    options = argv(*extra, **changes)
+    at = options.index("--left")
+    return k401.build_plan(k401.parse_args(options[:at] + options[at + 2:] + ["--next-payday", first]))
+
+
+@pytest.mark.parametrize("first, frequency, count, last, following", [
+    ("2027-01-15", "biweekly", 26, "2027-12-31", "2028-01-14"),
+    ("2027-01-01", "biweekly", 27, "2027-12-31", "2028-01-14"),
+    ("2026-12-18", "biweekly", 1, "2026-12-18", "2027-01-01"),
+    ("2027-01-01", "weekly", 53, "2027-12-31", "2028-01-07"),
+    ("2027-01-31", "monthly", 12, "2027-12-31", "2028-01-31"),
+    ("2027-01-30", "monthly", 12, "2027-12-30", "2028-01-30"),
+    ("2027-01-15", "semimonthly", 24, "2027-12-31", "2028-01-15"),
+    ("2027-01-31", "semimonthly", 23, "2027-12-31", "2028-01-15"),
+    ("2027-01-05", "semimonthly", 24, "2027-12-20", "2028-01-05"),
+    ("2027-01-20", "semimonthly", 23, "2027-12-20", "2028-01-05")])
+def test_paydays(first, frequency, count, last, following):
+    days, after = k401.paydays(date.fromisoformat(first), frequency)
+    assert (len(days), str(days[0]), str(days[-1]), str(after)) == (count, first, last, following)
+    assert days == sorted(set(days))
+
+
+def test_month_end_paydays_follow_short_months():
+    days, _ = k401.paydays(date(2028, 1, 31), "monthly")
+    assert [d.day for d in days[:4]] == [31, 29, 31, 30]
+
+
+def test_dates_give_the_same_schedule_as_a_count():
+    by_date, by_count = dated("2027-01-15"), plan()
+    assert runs(by_date) == runs(by_count)
+    assert by_date["elections"][1]["first_date"] == "2027-03-12"
+    assert "Paycheck 5 (2027-03-12): 19%" in k401.render(by_date)
+    assert by_count["paychecks"][0]["date"] is None
+
+
+@pytest.mark.parametrize("day, expected", [
+    ("2027-01-01", True), ("2027-01-02", True), ("2027-01-03", True), ("2027-01-04", False),
+    ("2023-01-02", True), ("2026-01-02", False), ("2026-01-03", False), ("2027-07-01", False)])
+def test_payday_that_may_move_into_december(day, expected):
+    assert k401.may_be_paid_last_year(date.fromisoformat(day)) is expected
+
+
+def test_year_boundary_warning():
+    assert any("counts toward 2026" in w for w in dated("2026-12-18")["warnings"])
+    assert any("counts toward 2026" in w for w in dated("2027-01-01")["warnings"])
+    assert dated("2027-01-15")["warnings"] == []
+
+
+# Falling years
+
+def test_negative_return_keeps_schedule_and_shows_the_cost():
+    result = plan("--return", "-10")
+    assert runs(result) == runs(plan())
+    assert row(result, "recommended")["growth_by_year_end"] < row(result, "even")["growth_by_year_end"] < 0
+    assert any("falling year" in w for w in result["warnings"])
+
+
 # Warnings
 
 @pytest.mark.parametrize("extra, changes, text", [
@@ -163,7 +224,8 @@ def test_ordinary_case_has_no_warnings():
     ([], {"max_pct": 101}), ([], {"max_pct": 7.5}), ([], {"max_pct": 4}),
     ([], {"match": "50c:3%+100c:2%"}), ([], {"match": "0c:5%"}), ([], {"match": "100c:"}), ([], {"match": "100x5"}),
     ([], {"left": 0}), ([], {"left": 28}), ([], {"frequency": "daily"}),
-    (["--bonus", "27:100"], {}), (["--raise", "0:100"], {}), (["--bonus", "100"], {})])
+    (["--bonus", "27:100"], {}), (["--raise", "0:100"], {}), (["--bonus", "100"], {}),
+    (["--return", "-100"], {}), (["--return", "x"], {}), (["--next-payday", "2027-01-15"], {})])
 def test_bad_input_is_one_line_and_nonzero(extra, changes, capsys):
     try:
         code = k401.main(argv(*extra, **changes))
@@ -172,6 +234,12 @@ def test_bad_input_is_one_line_and_nonzero(extra, changes, capsys):
     out, err = capsys.readouterr()
     assert code == 2 and out == ""
     assert err.startswith("error: ") and err.count("\n") == 1
+
+
+@pytest.mark.parametrize("text", ["2027-02-30", "01/15/2027", "soon", "1999-01-01"])
+def test_bad_payday_is_rejected(text):
+    with pytest.raises(k401.InputError, match="--next-payday"):
+        dated(text)
 
 
 def test_irs_max_is_required(capsys):

@@ -1,9 +1,11 @@
 """Plan 401(k) elections for the most profit: employer match plus investment growth."""
 import argparse
+import calendar
 import json
 import math
 import re
 import sys
+from datetime import date, timedelta
 from itertools import groupby
 
 PERIODS = {"weekly": 52, "biweekly": 26, "semimonthly": 24, "monthly": 12}
@@ -12,6 +14,44 @@ EPS = 1e-6
 
 class InputError(ValueError):
     """A problem with what the user entered."""
+
+
+# --- Paydays ---------------------------------------------------------------
+
+def paydays(first, frequency):
+    """Every payday from `first` through December 31, plus the first one after that."""
+    days = [first]
+    if frequency in ("weekly", "biweekly"):
+        step = timedelta(days=7 if frequency == "weekly" else 14)
+        while days[-1].year == first.year:
+            days.append(days[-1] + step)
+        return days[:-1], days[-1]
+
+    month_end = first.day == calendar.monthrange(first.year, first.month)[1]
+    anchor = 31 if month_end else first.day
+    if frequency == "monthly":
+        anchors = [anchor]
+    elif anchor in (15, 31):
+        anchors = [15, 31]
+    else:
+        anchors = sorted([anchor, anchor + 15 if anchor < 15 else anchor - 15])
+    found = []
+    for year, months in ((first.year, range(first.month, 13)), (first.year + 1, [1])):
+        for month in months:
+            last = calendar.monthrange(year, month)[1]
+            found += [date(year, month, min(day, last)) for day in anchors]
+    found = [day for day in found if day >= first]
+    return ([day for day in found if day.year == first.year],
+            next(day for day in found if day.year > first.year))
+
+
+def may_be_paid_last_year(day):
+    """True if the last business day before this payday falls in the previous year."""
+    if day.month != 1:
+        return False
+    weekday = day.weekday()  # Monday is 0
+    return (day.day == 1 or (day.day == 2 and weekday in (5, 6, 0))
+            or (day.day == 3 and weekday == 6))
 
 
 # --- Calculation -----------------------------------------------------------
@@ -136,6 +176,14 @@ def find_warnings(a, pays, contributions):
     elif total_pay * a.max_pct / 100 < room - EPS:
         found.append(f"The IRS maximum is out of reach: even at {a.max_pct}% of every paycheck, "
                      f"${room - total_in:,.2f} of room goes unused.")
+    if a.annual_return < 0:
+        found.append("The schedule is not changed for a falling year, because you cannot know one is "
+                     "coming. The comparison shows how it would do if one did.")
+    if a.dates:
+        for day in (a.dates[0], a.following_payday):
+            if may_be_paid_last_year(day):
+                found.append(f"The {day} payday may be paid in December because of the holiday or "
+                             f"weekend. If so, it counts toward {day.year - 1}. Ask payroll.")
     if a.tiers:
         need = min_percent(a.tiers)
         if a.true_up == "every-check":
@@ -163,7 +211,7 @@ def build_plan(a):
     pays = build_paychecks(a.income, periods, a.left, a.bonus, a.raises)
     factors = growth_factors(a.left, periods, a.annual_return / 100)
     options = schedules(pays, max(0.0, a.irs_max - a.ytd), a.max_pct, a.tiers, a.true_up,
-                        factors)
+                        growth_factors(a.left, periods, max(0.0, a.annual_return) / 100))
 
     comparison = []
     for name, percents in options.items():
@@ -186,17 +234,22 @@ def build_plan(a):
     percents = options["recommended"]
     contributions = [pay * p / 100 for pay, p in zip(pays, percents)]
     paid, _ = compute_match(pays, contributions, a.tiers, a.true_up)
+
+    def day_of(n):
+        return a.dates[n - 1].isoformat() if a.dates else None
+
     rows, running = [], a.ytd
     for i, (pay, pct, put_in, match) in enumerate(zip(pays, percents, contributions, paid), 1):
         running += put_in
-        rows.append({"paycheck": i, "gross": round(pay, 2), "percent": pct,
+        rows.append({"paycheck": i, "date": day_of(i), "gross": round(pay, 2), "percent": pct,
                      "contribution": round(put_in, 2),
                      "match": round(match, 2) if a.rate_known else None,
                      "total_for_year": round(running, 2), "gross_left": round(pay - put_in, 2)})
     elections, start = [], 1
     for pct, group in groupby(percents):
         size = len(list(group))
-        elections.append({"first": start, "last": start + size - 1, "percent": pct})
+        elections.append({"first": start, "last": start + size - 1, "percent": pct,
+                          "first_date": day_of(start), "last_date": day_of(start + size - 1)})
         start += size
     return {"irs_max": a.irs_max, "already_contributed": a.ytd,
             "unused_room": round(max(0.0, a.irs_max - running), 2), "true_up": a.true_up,
@@ -223,10 +276,14 @@ def render(plan):
     for e in plan["elections"]:
         span = (f"Paycheck {e['first']}" if e["first"] == e["last"]
                 else f"Paychecks {e['first']}-{e['last']}")
+        if e["first_date"]:
+            span += (f" ({e['first_date']})" if e["first"] == e["last"]
+                     else f" ({e['first_date']} to {e['last_date']})")
         lines.append(f"  {span}: {e['percent']}%")
     lines += [f"Room left unused: ${plan['unused_room']:,.2f}", ""]
-    lines += table(["#", "Gross", "Pct", "You", "Match", "Year total", "Gross left"],
-                   [[r["paycheck"], money(r["gross"]), f"{r['percent']}%", money(r["contribution"]),
+    lines += table(["#", "Date", "Gross", "Pct", "You", "Match", "Year total", "Gross left"],
+                   [[r["paycheck"], r["date"] or "-", money(r["gross"]), f"{r['percent']}%",
+                     money(r["contribution"]),
                      money(r["match"]), money(r["total_for_year"]), money(r["gross_left"])]
                     for r in plan["paychecks"]])
     lines += ["Gross left is before taxes and other deductions.", "",
@@ -256,6 +313,26 @@ def number(text):
     if not math.isfinite(value) or value < 0:
         raise InputError(f"'{text}' must be zero or more")
     return value
+
+
+def percent_return(text):
+    try:
+        value = float(text.rstrip("%"))
+    except ValueError:
+        raise InputError(f"--return must be a number, got '{text}'") from None
+    if not -100 < value <= 1000:
+        raise InputError(f"--return must be above -100 and at most 1000, got {text}")
+    return value
+
+
+def parse_day(text):
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        day = None
+    if day is None or not 2000 <= day.year <= 2100:
+        raise InputError(f"--next-payday must be a real date like 2027-01-15, got '{text}'")
+    return day
 
 
 def whole(text, low, high, name):
@@ -304,13 +381,16 @@ class Parser(argparse.ArgumentParser):
 
 def make_parser():
     p = Parser(prog="k401.py", allow_abbrev=False, description=__doc__,
-               epilog="Example: python k401.py --income 150000 --frequency biweekly --left 26 "
-                      "--irs-max 24500 --max-pct 75 --match 100c:5%")
+               epilog="Example: python k401.py --income 150000 --frequency biweekly --next-payday 2027-01-15 "
+                      "--irs-max 25500 --max-pct 75 --match 100c:5%")
     p.add_argument("--income", required=True, help="yearly base salary, without bonuses")
     p.add_argument("--frequency", required=True, choices=PERIODS, help="how often you are paid")
-    p.add_argument("--left", required=True,
-                   help="pay dates left this calendar year that a change can still reach "
-                        "(changes often take 1-2 paychecks)")
+    when = p.add_mutually_exclusive_group(required=True)
+    when.add_argument("--next-payday", metavar="YYYY-MM-DD",
+                      help="first payday a change can still reach (changes often take 1-2 paychecks); "
+                           "the rest of that calendar year is worked out from it")
+    when.add_argument("--left", help="number of those paydays left this calendar year, if you would "
+                                     "rather count them yourself")
     p.add_argument("--irs-max", required=True,
                    help="IRS maximum for your own contributions this year, including any "
                         "catch-up amount you qualify for")
@@ -331,7 +411,8 @@ def make_parser():
     p.add_argument("--raise", action="append", default=[], dest="raises", metavar="N:SALARY",
                    help="new yearly salary from the Nth remaining paycheck; repeatable")
     p.add_argument("--return", default="7", dest="annual_return",
-                   help="assumed yearly return in percent, for the comparison (default 7)")
+                   help="assumed yearly return in percent, for the comparison (default 7); "
+                        "negative shows a falling year")
     p.add_argument("--json", action="store_true", help="print JSON instead of text")
     return p
 
@@ -341,13 +422,18 @@ def parse_args(argv):
     a.income = number(a.income)
     if a.income == 0:
         raise InputError("--income must be above zero")
-    a.left = whole(a.left, 1, PERIODS[a.frequency] + 1, "--left")
+    a.dates = a.following_payday = None
+    if a.next_payday is not None:
+        a.dates, a.following_payday = paydays(parse_day(a.next_payday), a.frequency)
+        a.left = len(a.dates)
+    else:
+        a.left = whole(a.left, 1, PERIODS[a.frequency] + 1, "--left")
     a.max_pct = whole(a.max_pct, 1, 100, "--max-pct")
     a.ytd = number(a.ytd)
     a.irs_max = number(a.irs_max)
     if a.irs_max == 0:
         raise InputError("--irs-max must be above zero")
-    a.annual_return = number(a.annual_return)
+    a.annual_return = percent_return(a.annual_return)
     a.tiers, a.rate_known = parse_match(a.match)
     if min_percent(a.tiers) > a.max_pct:
         raise InputError(f"the match needs {min_percent(a.tiers)}% but --max-pct is {a.max_pct}%")
