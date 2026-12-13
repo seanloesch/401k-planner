@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 from hypothesis import HealthCheck, example, given, settings as hypothesis_settings, strategies as st
 
-from helpers import RETIREMENT, TAX, plan, row, runs, settings
+from helpers import RETIREMENT, TAX, TODAY, plan, row, runs, settings
 from planner.match import compute_match, min_percent
 from planner.paydays import PERIODS
 from planner.plan import build_plan, wages_so_far
@@ -245,6 +245,14 @@ def test_pay_before_this_plan_counts_toward_the_pay_limit():
     assert row(result)["match"] == 55000 * 0.04
 
 
+def test_pay_from_the_stub_replaces_the_guess():
+    # Hired in spring: 250,000 paid, not 320,000, so the match counts 125,000 more.
+    result = plan({"pay.salary": 520000, "pay.paychecks_left": 10, "plan.match": "100c:4%", "pay.paid_so_far": 250000})
+    assert row(result)["match"] == 125000 * 0.04
+    assert row(plan({"pay.salary": 520000, "pay.paychecks_left": 10, "plan.match": "100c:4%", "pay.paid_so_far": 0}))[
+        "match"] == 200000 * 0.04
+
+
 # Take-home
 
 def test_take_home_by_type():
@@ -378,6 +386,142 @@ def test_break_even_table():
     assert all(p["break_even_percent"] < p["saves_percent"] for p in later)
 
 
+# A limit on traditional dollars, for people whose catch-up contributions must be Roth. 4,000 a paycheck, so 1% is
+# 40. Without the limit: 5% of 26 paychecks is 5,200, 45% more of 15 is 27,000 and 7% more of the next is 280.
+
+LIMITED = {**TAX, "pay.salary": 104000, "plan.irs_max": 32500, "plan.max_percent": 50, "contributions.traditional_max": 24500}
+SCARCE = {**LIMITED, "tax.dollars_at_rate": None, "tax.next_rate": None, "contributions.traditional_max": 8000,
+          "contributions.type": "traditional", "paycheck.take_home": 2900, "paycheck.contributed_percent": 0,
+          "paycheck.minimum": 2000}
+
+
+@pytest.mark.parametrize("kind, later, traditional, chosen", [
+    ("traditional", 15, [(50, 12), (12, 1), (0, 13)], (24480, 3575.10)),  # 12 x 2,000, then 480 of the 500 left
+    ("best", 5, [(50, 12), (12, 1), (0, 13)], (24480, 3575.10)),  # traditional wins on every dollar it may have
+    ("best", 15, [(50, 3), (9, 1), (0, 22)], (6360, 1399.20)),    # it wins only on the 6,375 taxed at 22%
+    ("roth", 15, [(0, 26)], (0, 0))])
+def test_traditional_max_with_each_type(kind, later, traditional, chosen):
+    result = plan({**LIMITED, **RETIREMENT, "contributions.type": kind, "retirement.tax_rate": later})
+    assert runs(result) == [(50, 15), (12, 1), (5, 10)]
+    assert runs(result, "traditional_percent") == traditional
+    # 6,375 at 22% is 1,402.50 and 18,105 at 12% is 2,172.60
+    assert [(p["dollars"], p["saves_percent"]) for p in result["kinds"]["slices"]] == [(6375, 22), (18105, 12)]
+    choices = {c["choice"]: (c["traditional"], c["tax_saved_this_year"]) for c in result["kinds"]["choices"]}
+    assert choices == {"all Roth": (0, 0), "most traditional allowed": (24480, 3575.10), "this plan": chosen}
+    worth = {c["choice"]: c["value_at_retirement"] for c in result["kinds"]["choices"]}
+    assert kind != "best" or worth["this plan"] == max(worth.values())
+    assert result["warnings"] == []
+
+
+def test_traditional_max_already_used_up():
+    # 8,000 of room: 5% of 26 paychecks is 5,200, 45% more of one is 1,800 and 25% more of the next is 1,000.
+    for most in (24500, 20000):
+        result = plan({**LIMITED, "contributions.type": "traditional", "contributions.traditional_max": most,
+                       "pay.contributed_so_far": 24500, "contributions.traditional_so_far": 24500})
+        assert runs(result) == [(50, 1), (30, 1), (5, 24)] and runs(result, "roth_percent") == runs(result)
+        assert result["kinds"]["slices"] == []
+        assert [(c["traditional"], c["tax_saved_this_year"]) for c in result["kinds"]["choices"]] == [(0, 0)] * 3
+
+
+def test_traditional_max_counts_traditional_so_far():
+    # 4,500 of the 24,500 is left: 2 x 2,000, then 480 of the 500. The top bracket is already used up.
+    result = plan({**LIMITED, "contributions.type": "traditional", "plan.irs_max": 52500, "pay.contributed_so_far": 20000,
+                   "contributions.traditional_so_far": 20000})
+    assert runs(result, "traditional_percent") == [(50, 2), (12, 1), (0, 23)]
+    assert result["kinds"]["choices"][-1]["tax_saved_this_year"] == 537.60  # 12% of 4,480
+
+
+@pytest.mark.parametrize("tax, most, eighth, left", [
+    # One rate. 900 to spare and a traditional percent costs 31.20, so 28%, or 22% Roth. 8,000 is seven paychecks of
+    # 1,120 and 160 more: 4% traditional costs 124.80 and the 775.20 left is 19% Roth. 20% Roth would leave 1,975.20.
+    ({}, 28, (23, 4), 2900 - 920 + 0.22 * 160),
+    # Two rates. Payroll taxes the first 6,375 / 26 = 245.19 of a paycheck's traditional dollars at 22% and the rest
+    # at 12%, so t% costs 35.20t - 24.52: 26%. 8,000 is seven paychecks of 1,040 and 720 more: 18% traditional costs
+    # 720 - 53.94 - 56.98 = 609.08 and the 290.92 left is 7% Roth.
+    ({"tax.dollars_at_rate": 6375, "tax.next_rate": 12}, 26, (25, 18), 2900 - 1000 + 53.94 + 56.98)])
+def test_traditional_max_under_a_take_home_minimum(tax, most, eighth, left):
+    result = plan({**SCARCE, **tax})
+    assert runs(result) == [(most, 7), (eighth[0], 1), (22, 18)]
+    assert runs(result, "traditional_percent") == [(most, 7), (eighth[1], 1), (0, 18)]
+    paid = [p["take_home"] for p in result["paychecks"]]
+    assert paid[7] == pytest.approx(left, abs=0.01) and min(paid) >= 2000 and paid[8] == 2900 - 880
+    assert row(result)["full_match_paychecks"] == 26 and warned(result, "out of reach") and len(result["warnings"]) == 1
+    # best makes only as much traditional as the minimum needs, so the 8,000 lasts longer: 25% of eight paychecks.
+    # With 3% Roth that leaves 2,900 - 1,120 + 220 = 2,000.00, and with 1% it leaves 2,900 - 1,040 + 53.94 + 90.58.
+    best = plan({**SCARCE, **tax, **RETIREMENT, "contributions.type": "best", "retirement.tax_rate": 5})
+    assert (runs(best), runs(best, "traditional_percent")) == ([(most, 8), (22, 18)], [(25, 8), (0, 18)])
+    assert min(p["take_home"] for p in best["paychecks"]) == pytest.approx(2000 if most == 28 else 2004.52, abs=0.01)
+
+
+@pytest.mark.parametrize("kind", ["traditional", "best"])
+def test_traditional_max_keeps_what_later_paychecks_need_for_the_match(kind):
+    # 192 to spare. 4% Roth costs 160. 5% costs 200 less 8.80 for each traditional percent, so the match needs one,
+    # and 6% has to be all traditional: 187.20. The 800 allowed is 20 percents: one for each paycheck, 5 more for
+    # each of the first two and 2 more for the third, which gives 5% with them and could give 6% only with 6.
+    result = plan({**SCARCE, **RETIREMENT, "contributions.type": kind, "paycheck.minimum": 2708,
+                   "pay.contributed_so_far": 23700, "contributions.traditional_so_far": 23700,
+                   "contributions.traditional_max": 24500}, paychecks_left=8)
+    assert runs(result) == [(6, 2), (5, 6)]
+    assert runs(result, "traditional_percent") == [(6, 2), (3, 1), (1, 5)]
+    assert row(result)["full_match_paychecks"] == 8 and min(p["take_home"] for p in result["paychecks"]) >= 2708
+
+
+def test_traditional_max_never_reached_changes_nothing():
+    for kind in ("traditional", "best"):
+        free = {**SCARCE, **RETIREMENT, "contributions.type": kind, "contributions.traditional_max": None}
+        assert plan({**free, "contributions.traditional_max": 32500}) == plan(free)
+
+
+# Every mix of traditional and Roth on every paycheck, with its own arithmetic, as below.
+
+@hypothesis_settings(max_examples=80, deadline=None)
+@given(st.integers(1, 3), st.sampled_from(["none", "100c:2%", "100c:3%+50c:2%"]), st.floats(0, 220),
+       st.sampled_from([120, 520, 30000]), st.sampled_from([(24, 1e9, 0), (30, 1000, 12), (22, 3000, 12)]),
+       st.sampled_from([5, 15, 45]), st.sampled_from([0, 40, 130, 200, 500]), st.sampled_from([0, 100]),
+       st.sampled_from(["roth", "traditional", "best"]))
+def test_traditional_max_against_every_mix(count, match, spare, room, tax, later, most, before, kind):
+    rate, top, below = tax
+    result = plan({"pay.salary": 104000, "pay.paychecks_left": count, "plan.irs_max": room + before, "plan.max_percent": 6,
+                   "plan.match": match, "contributions.type": kind, "tax.rate": rate, "tax.dollars_at_rate": top,
+                   "tax.next_rate": below, "paycheck.take_home": 2900, "paycheck.contributed_percent": 0,
+                   "paycheck.minimum": 2900 - spare, "retirement.tax_rate": later, "retirement.years_away": 30,
+                   "pay.contributed_so_far": before, "contributions.traditional_so_far": before,
+                   "contributions.traditional_max": most})
+    allowed = max(0, most - before)
+    tiers = [(int(width), float(cents) / 100) for cents, width in (part.rstrip("%").split("c:") for part in match.split("+")
+                                                                   if part != "none")]
+
+    def withheld_less(traditional):  # payroll treats every paycheck as if it were this one
+        return (min(traditional * 26, top) * rate + max(0, traditional * 26 - top) * below) / 100 / 26
+
+    def match_on(mix):
+        total = 0
+        for traditional, roth in mix:
+            left = 40 * (traditional + roth)
+            for width, cents in tiers:
+                total += min(left, 40 * width) * cents
+                left -= min(left, 40 * width)
+        return total
+
+    one = [(t, r) for t in range(7) for r in range(7 - t) if 2900 - 40 * (t + r) + withheld_less(40 * t) >= 2900 - spare - 1e-6]
+    every = [mix for mix in itertools.product(one, repeat=count)
+             if sum(40 * (t + r) for t, r in mix) <= room + 1e-6 and sum(40 * t for t, _ in mix) <= allowed + 1e-6]
+    got = tuple((p["traditional_percent"], p["roth_percent"]) for p in result["paychecks"])
+    assert got in every
+    traditional, roth = (sum(40 * part[i] for part in got) for i in (0, 1))
+    assert result["kinds"]["choices"][-1]["traditional"] == traditional
+    saved = (min(traditional, max(0, top - before)) * rate + max(0, traditional - max(0, top - before)) * below) / 100
+    assert result["kinds"]["choices"][-1]["tax_saved_this_year"] == pytest.approx(saved, abs=0.01)
+    all_roth = [mix for mix in every if not any(t for t, _ in mix)]
+    if kind == "roth":
+        assert traditional == 0
+    else:  # the limit never costs match that Roth alone would earn
+        assert match_on(got) >= max(match_on(mix) for mix in all_roth) - 1e-6
+    if kind == "traditional":  # Roth only once less than 1% of a paycheck is left under the limit, and never less than Roth
+        assert roth == 0 or allowed - traditional < 40 - 1e-6
+        assert sum(sum(part) for part in got) >= max(sum(r for _, r in mix) for mix in all_roth)
+
+
 # After-tax contributions
 
 AFTER_TAX = {**MODEST, "contributions.type": "roth", "contributions.after_tax": 6000, "plan.total_limit": 75000}
@@ -435,9 +579,18 @@ def test_after_tax_is_worth_more_converted():
     ({"plan.match": "1c:5%", "growth.yearly_return": 20}, "on purpose"),
     ({"growth.yearly_return": -1}, "falling year"),
     ({"pay.next_payday": date(2026, 12, 18), "pay.paychecks_left": None}, "counts toward 2026"),
-    ({"pay.next_payday": date(2027, 1, 1), "pay.paychecks_left": None}, "counts toward 2026")])
+    ({"pay.next_payday": date(2027, 1, 1), "pay.paychecks_left": None}, "counts toward 2026"),
+    ({"growth.yearly_return": 0.07}, "growth.yearly_return is 0.07%. If you meant 7%, write 7"),
+    ({**RETIREMENT, "retirement.yearly_return": -0.05}, "retirement.yearly_return is -0.05%. If you meant -5%, write -5")])
 def test_warning(changes, words):
     assert warned(plan(changes), words)
+
+
+def test_a_first_payday_in_a_past_year_is_flagged_once():
+    s = settings({"pay.next_payday": date(2027, 1, 15), "pay.paychecks_left": None})
+    for today, count in ((date(2026, 6, 1), 0), (date(2027, 12, 31), 0), (date(2028, 1, 1), 1)):
+        assert sum("is in a past year" in w for w in build_plan(s, today)["warnings"]) == count
+    assert not warned(build_plan(settings(), date(2028, 1, 1)), "past year")  # no dates, nothing to check
 
 
 @pytest.mark.parametrize("changes", [
@@ -458,14 +611,16 @@ plans = st.fixed_dictionaries({
     "plan.irs_max": st.sampled_from([24500, 25500, 37250]), "plan.max_percent": st.integers(8, 100),
     "plan.match": st.sampled_from(["none", "5%", "50c:6%", "100c:3%+50c:2%", "200c:1%+25c:7%"]),
     "plan.true_up": st.sampled_from(["none", "year-end", "every-check"]), "plan.total_limit": st.sampled_from([30000, 75000]),
+    "pay.paid_so_far": st.sampled_from([None, None, 0, 200000]),
+    "contributions.traditional_max": st.sampled_from([None, None, 0, 3000, 24500]),
     "contributions.after_tax": st.sampled_from([0, 0, 3000, 60000]), "growth.yearly_return": st.floats(-40, 12)})
 taxes = st.fixed_dictionaries({
-    "tax.rate": st.floats(20, 45), "tax.next_rate": st.floats(0, 20), "tax.dollars_at_rate": st.floats(0, 40000),
-    "paycheck.take_home": st.floats(0, 0.7), "paycheck.contributed_percent": st.floats(0, 30),
+    "tax.rate": st.floats(20, 45), "tax.next_rate": st.floats(1, 20), "tax.dollars_at_rate": st.floats(0, 40000),
+    "paycheck.take_home": st.floats(0, 0.7), "paycheck.contributed_percent": st.sampled_from([0, 1.5, 5, 30]),
     "paycheck.contributed_type": st.sampled_from(["roth", "traditional"]),
     "paycheck.minimum": st.sampled_from([0, 0, 800, 3000]),
     "contributions.type": st.sampled_from(["roth", "traditional", "best"]),
-    "retirement.tax_rate": st.floats(0, 40), "retirement.years_away": st.integers(0, 45)})
+    "retirement.tax_rate": st.one_of(st.just(0), st.floats(1, 40)), "retirement.years_away": st.integers(0, 45)})
 
 
 @hypothesis_settings(max_examples=250, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -494,8 +649,12 @@ def test_rules_that_always_hold(base, tax):
         if s.stub and p["percent"] + p["after_tax_percent"]:
             assert p["take_home"] >= s.stub.minimum - 0.01
     assert [n for e in result["elections"] for n in range(e["first"], e["last"] + 1)] == list(range(1, s.left + 1))
+    pre = sum(p["gross"] * (p["traditional_percent"] or 0) / 100 for p in result["paychecks"])
+    assert pre <= max(0, (s.traditional_max if s.traditional_max is not None else 1e9) - s.traditional_so_far) + 0.01
     if result["kinds"]:
-        assert sum(part["dollars"] for part in result["kinds"]["slices"]) == pytest.approx(yours, abs=0.1)
+        assert pre - 0.1 <= sum(part["dollars"] for part in result["kinds"]["slices"]) <= yours + 0.1
+        if s.traditional_max is None:
+            assert sum(part["dollars"] for part in result["kinds"]["slices"]) == pytest.approx(yours, abs=0.1)
 
 
 UNEVEN = {"pay.salary": 36000, "pay.frequency": "monthly", "pay.paychecks_left": 3, "pay.contributed_so_far": 0,

@@ -1,46 +1,49 @@
 # Example settings. Copy this file to my-plan.toml and put in your own numbers.
 # Git ignores files named my-*.toml, so your salary stays on your computer.
+# Numbers are plain: 85000 and 22, not $85,000 or 22%. Words go in "straight quotes".
 
-[pay]
+[pay]                        # required: salary, frequency, and next_payday or paychecks_left
 salary = 85000               # yearly, before tax, without bonuses
 frequency = "biweekly"       # weekly, biweekly, semimonthly or monthly
 next_payday = 2027-01-15     # the first one a change can still reach; or use paychecks_left = 26
 contributed_so_far = 0       # this year, all employers, traditional plus Roth
+# paid_so_far = 0            # gross pay from this employer this year, from your pay stub
 # bonuses = [{ date = 2027-03-12, amount = 8000 }]
 # raises = [{ date = 2027-07-01, salary = 90000 }]
 
-[plan]
-irs_max = 25500              # IRS limit on your own contributions, plus any catch-up amount
-pay_limit = 375000           # IRS limit on the pay a match may count
-max_percent = 50             # the most your plan takes from a paycheck
+[plan]                       # required: irs_max, pay_limit, max_percent, match
+irs_max = 25500              # IRS elective deferral limit, plus any catch-up amount; or your own lower target
+pay_limit = 375000           # IRS annual compensation limit
+max_percent = 50             # the most your plan takes from a paycheck, or the most you can spare
 match = "100c:3%+50c:2%"     # 100 cents on the dollar for the first 3% of pay, then 50 cents for the next 2%
 true_up = "none"             # none, year-end or every-check
 # match_cap = 3000           # the most match your plan pays in a year, if it has such a cap
 # matched_so_far = 0         # match already paid this year; counts toward match_cap
 
-# Everything below is optional.
+# Every section below is optional. In one you use, the settings marked "required" must be there.
 
 [contributions]
 type = "best"                # roth, traditional, or best, which needs the tax and retirement sections
 traditional_so_far = 0       # how much of contributed_so_far was traditional
-# after_tax = 5000           # extra after-tax dollars this year; needs total_limit in the plan section
+# traditional_max = 25500    # if your catch-up contributions must be Roth; README.md says who needs it
+# after_tax = 5000           # extra after-tax dollars; needs plan.total_limit, the IRS annual additions limit
 # after_tax_converted_to_roth = true
 
 [growth]
 yearly_return = 7            # percent, this year; try a negative number to see a falling year
 
 [tax]                        # federal plus state. README.md shows how to find these
-rate = 26                    # percent on your top dollars
+rate = 26                    # required. Percent on your top dollars
 dollars_at_rate = 13775      # how much of your taxable income falls in that bracket
 next_rate = 16               # percent in the bracket below
 
 [paycheck]                   # from one recent regular pay stub
-take_home = 2289.73
-contributed_percent = 5      # what you were contributing on that stub
+take_home = 2289.73          # required
+contributed_percent = 5      # required. What you were contributing on that stub
 contributed_type = "roth"    # roth or traditional
 minimum = 850                # never plan a paycheck that leaves less than this
 
 [retirement]
-tax_rate = 15                # your guess at the percent you will pay on withdrawals
-years_away = 30
+tax_rate = 15                # required. Your guess at the percent you will pay on withdrawals
+years_away = 30              # required
 yearly_return = 7

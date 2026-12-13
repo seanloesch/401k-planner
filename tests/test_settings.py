@@ -1,4 +1,5 @@
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +10,7 @@ from planner.tax import Stub, Tax
 
 STUB = {**TAX, "paycheck.take_home": 4000, "paycheck.contributed_percent": 5}
 PAYDAY = {"pay.next_payday": date(2027, 1, 15), "pay.paychecks_left": None}
+EXAMPLE = Path(__file__).resolve().parents[1] / "example.toml"
 
 
 def rejects(changes, *words):
@@ -37,6 +39,27 @@ def test_percents_become_fractions():
     "pay.salary", "pay.frequency", "plan.irs_max", "plan.max_percent", "plan.match", "plan.pay_limit"])
 def test_required_settings(name):
     rejects({name: None}, name, "missing")
+
+
+def test_missing_settings_are_reported_together():
+    with pytest.raises(InputError) as problem:
+        build({"pay": {"frequency": "monthly"}, "tax": {}})
+    assert str(problem.value) == ("missing required settings: pay.salary, plan.irs_max, plan.max_percent, plan.match, "
+                                  "plan.pay_limit, tax.rate, pay.next_payday or pay.paychecks_left")
+    rejects({"pay.salry": 5, "pay.salary": None}, "pay.salry is not a setting")  # the misspelling explains the gap
+
+
+@pytest.mark.parametrize("name", ["tax.rate", "tax.next_rate", "paycheck.contributed_percent", "retirement.tax_rate",
+                                  "retirement.gains_tax_rate"])
+def test_a_percent_typed_as_a_fraction(name):
+    rejects({**STUB, **RETIREMENT, name: 0.07}, name, "write 7, not 0.07")
+
+
+def test_percents_that_can_be_below_one():
+    s = settings({**STUB, **RETIREMENT, "growth.yearly_return": 0.5, "retirement.yearly_return": -0.5, "tax.next_rate": 0,
+                  "paycheck.contributed_percent": 1, "retirement.gains_tax_rate": 0})
+    assert (s.yearly_return, s.retirement.yearly_return, s.tax.next_rate) == (0.005, -0.005, 0)
+    assert (s.stub.contributed_percent, s.retirement.gains_tax_rate) == (0.01, 0)
 
 
 @pytest.mark.parametrize("section, name", [("tax", "rate"), ("paycheck", "take_home"),
@@ -68,7 +91,8 @@ def test_unknown_section():
     ("plan.irs_max", 0), ("plan.max_percent", 0), ("plan.max_percent", 101), ("plan.max_percent", 7.5),
     ("plan.max_percent", 4), ("plan.match", "100x5"), ("plan.match", 5.5), ("plan.match", True), ("plan.match", ""),
     ("plan.pay_limit", 0), ("plan.true_up", "yes"), ("contributions.type", "Roth"), ("contributions.after_tax", -1),
-    ("plan.match_cap", -1), ("plan.match_cap", "3000"),
+    ("plan.match_cap", -1), ("plan.match_cap", "3000"), ("contributions.traditional_max", -1),
+    ("contributions.traditional_max", "24500"), ("pay.paid_so_far", -1), ("pay.paid_so_far", True),
     ("contributions.after_tax_converted_to_roth", "yes"), ("growth.yearly_return", -100),
     ("growth.yearly_return", 1001), ("tax.rate", 101), ("tax.rate", "22%"), ("tax.next_rate", 23),
     ("tax.dollars_at_rate", -1), ("paycheck.take_home", -1), ("paycheck.take_home", 5500),
@@ -91,7 +115,7 @@ def test_values_on_the_edge_are_fine(name, value, expected):
 # Settings that depend on each other
 
 @pytest.mark.parametrize("changes, words", [
-    ({"pay.paychecks_left": None}, ["either next_payday or paychecks_left"]),
+    ({"pay.paychecks_left": None}, ["missing", "pay.next_payday or pay.paychecks_left"]),
     ({"pay.next_payday": date(2027, 1, 15)}, ["either next_payday or paychecks_left"]),
     ({"pay.frequency": "monthly", "pay.paychecks_left": 14}, ["1-13", "monthly"]),
     ({"contributions.after_tax": 100}, ["total_limit"]),
@@ -100,7 +124,7 @@ def test_values_on_the_edge_are_fine(name, value, expected):
     ({"contributions.traditional_so_far": 100}, ["traditional_so_far"]),
     ({"contributions.type": "best"}, ["[tax]", "[retirement]"]),
     ({**TAX, "contributions.type": "best"}, ["[retirement]"]),
-    ({**STUB, "tax.rate": None, "tax.next_rate": None, "tax.dollars_at_rate": None}, ["tax.rate is missing"]),
+    ({**STUB, "tax.rate": None, "tax.next_rate": None, "tax.dollars_at_rate": None}, ["missing", "tax.rate"]),
     ({"paycheck.take_home": 4000, "paycheck.contributed_percent": 5}, ["[paycheck] needs [tax]"]),
     ({"tax.rate": 22, "tax.next_rate": 12}, ["go together"]), ({"tax.rate": 22, "tax.dollars_at_rate": 1}, ["go together"])])
 def test_combinations(changes, words):
@@ -183,9 +207,32 @@ def test_load(tmp_path):
     assert (load(mine).salary, load(mine, ["pay.salary=60000"]).salary) == (50000, 60000)
 
 
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-16-le", "utf-16-be"])
+def test_files_saved_by_notepad_or_powershell(tmp_path, encoding):
+    path = tmp_path / "x.toml"
+    mark = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}.get(encoding, b"")
+    path.write_bytes(mark + (EXAMPLE.read_text(encoding="ascii").replace("\n", "\r\n")).encode(encoding))
+    assert vars(load(path)) == vars(load(EXAMPLE))
+
+
+@pytest.mark.parametrize("line", [
+    "salary = 85,000", "salary = $85000  # a year", "salary = 85k", "max_percent = 50%", "frequency = biweekly",
+    "match = 100c:3%+50c:2%  # cents", "frequency = \u201cbiweekly\u201d", "next_payday = 2027-Jan-15",
+    "after_tax_converted_to_roth = yes", "true_up = true\ntrue_up = true"])
+def test_syntax_errors_name_the_line_and_never_suggest_a_wrong_fix(tmp_path, line):
+    path = tmp_path / "x.toml"
+    path.write_text(f"[pay]\n{line}\n", encoding="utf-8")
+    with pytest.raises(InputError) as problem:
+        load(path)
+    message = str(problem.value)
+    assert "not valid TOML" in message and f"at line {2 + line.count(chr(10))}," in message and "\n" not in message
+    assert message.endswith('Numbers are plain, such as 85000 and 22, and words go in "straight quotes"')
+    assert ": write " not in message and "with quotes" not in message
+
+
 @pytest.mark.parametrize("content, words", [
-    (b"[pay\n", "not valid TOML"), (b"a = 1\na = 2\n", "not valid TOML"), (b"\xff\xfe\x00", "not valid TOML"),
-    (None, "cannot read")])
+    (b"[pay\n", "not valid TOML"), (b"a = 1\na = 2\n", "not valid TOML"), (b"\xff\xfe\x00", "save it as UTF-8"),
+    (b"a = \xff\n", "save it as UTF-8"), (None, "cannot read")])
 def test_unreadable_files(tmp_path, content, words):
     path = tmp_path / "x.toml"
     if content is not None:

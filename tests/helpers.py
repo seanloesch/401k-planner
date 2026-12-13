@@ -1,5 +1,6 @@
 """Settings for tests. Every number is made up."""
 import copy
+from datetime import date
 
 from planner.plan import build_plan
 from planner.settings import build
@@ -10,6 +11,7 @@ BASE = {
 }
 TAX = {"tax.rate": 22, "tax.dollars_at_rate": 6375, "tax.next_rate": 12}
 RETIREMENT = {"retirement.tax_rate": 15, "retirement.years_away": 30}
+TODAY = date(2026, 12, 1)
 
 
 def data(changes=None, **pay):
@@ -33,7 +35,7 @@ def settings(changes=None, **pay):
 
 
 def plan(changes=None, **pay):
-    return build_plan(settings(changes, **pay))
+    return build_plan(settings(changes, **pay), TODAY)
 
 
 def runs(result, key="percent"):

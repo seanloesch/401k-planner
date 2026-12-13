@@ -19,7 +19,7 @@ REQUIRED = object()
 def number(low=0.0, high=math.inf, above=False, scale=1):
     def check(value, name):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise InputError(f"{name} must be a number without quotes or commas, got {value!r}")
+            raise InputError(f"{name} must be a number without quotes, commas, $ or %, got {value!r}")
         if not math.isfinite(value) or value < low or value > high or (above and value == low):
             wanted = f"above {low:g}" if above else f"{low:g} or more"
             raise InputError(f"{name} must be {wanted}{'' if high == math.inf else f' and at most {high:g}'}, got {value}")
@@ -55,18 +55,33 @@ def day(value, name):
     return value
 
 
+def percent(value, name):
+    # Nobody means less than 1% by these, so 0.22 is 22% typed as a fraction.
+    if isinstance(value, float) and 0 < value < 1:
+        raise InputError(f"{name} is a percent: for {value * 100:g}% write {value * 100:g}, not {value}")
+    return number(0, 100, scale=100)(value, name)
+
+
+def missing(value, name, schema):
+    """The required settings a section lacks. An unknown one is reported first: it may be one of them misspelled."""
+    if not isinstance(value, dict):
+        raise InputError(f"{name} must be a section, got {value!r}")
+    for key in value:
+        if key not in schema:
+            close = difflib.get_close_matches(key, schema, 1)
+            raise InputError(f"{name}.{key} is not a setting" + (f"; did you mean {close[0]}?" if close else ""))
+    return [f"{name}.{key}" for key, (_, default) in schema.items() if default is REQUIRED and key not in value]
+
+
+def require(absent):
+    if absent:
+        raise InputError(f"missing required settings: {', '.join(absent)}")
+
+
 def table(schema):
     """A section: every key known, every required key present, every value checked."""
     def check(value, name):
-        if not isinstance(value, dict):
-            raise InputError(f"{name} must be a section, got {value!r}")
-        for key in value:
-            if key not in schema:
-                close = difflib.get_close_matches(key, schema, 1)
-                raise InputError(f"{name}.{key} is not a setting" + (f"; did you mean {close[0]}?" if close else ""))
-        for key, (_, default) in schema.items():
-            if default is REQUIRED and key not in value:
-                raise InputError(f"{name}.{key} is missing")
+        require(missing(value, name, schema))
         return {key: checker(value[key], f"{name}.{key}") if key in value else default
                 for key, (checker, default) in schema.items()}
     return check
@@ -81,7 +96,6 @@ def items(schema):
 
 
 positive = number(above=True)
-percent = number(0, 100, scale=100)
 yearly_return = number(-100, 1000, above=True, scale=100)
 EVENT = {"date": (day, None), "paycheck": (whole(1, 53), None)}
 SCHEMA = {
@@ -91,6 +105,7 @@ SCHEMA = {
         "next_payday": (day, None),
         "paychecks_left": (whole(1, 53), None),
         "contributed_so_far": (number(), 0.0),
+        "paid_so_far": (number(), None),
         "bonuses": (items({**EVENT, "amount": (positive, REQUIRED)}), []),
         "raises": (items({**EVENT, "salary": (positive, REQUIRED)}), []),
     },
@@ -107,6 +122,7 @@ SCHEMA = {
     "contributions": {
         "type": (choice("roth", "traditional", "best"), None),
         "traditional_so_far": (number(), 0.0),
+        "traditional_max": (number(), None),
         "after_tax": (number(), 0.0),
         "after_tax_converted_to_roth": (flag, False),
     },
@@ -177,6 +193,11 @@ def build(data):
         if name not in SCHEMA:
             close = difflib.get_close_matches(name, SCHEMA, 1)
             raise InputError(f"[{name}] is not a section" + (f"; did you mean [{close[0]}]?" if close else ""))
+    absent = [key for name, schema in SCHEMA.items() if name in data or name not in OPTIONAL
+              for key in missing(data.get(name, {}), name, schema)]
+    if not {"next_payday", "paychecks_left"} & set(data.get("pay", ())):
+        absent.append("pay.next_payday or pay.paychecks_left")
+    require(absent)
     found = {name: None if name in OPTIONAL and name not in data else table(schema)(data.get(name, {}), name)
              for name, schema in SCHEMA.items()}
     s = SimpleNamespace(**found["pay"], **found["plan"], **found["contributions"], **found["growth"],
@@ -234,9 +255,14 @@ def build(data):
 def load(path, assignments=()):
     try:
         with open(path, "rb") as f:
-            data = tomllib.load(f)
+            raw = f.read()
+        # Notepad and PowerShell save UTF-16, or UTF-8 with a byte order mark.
+        data = tomllib.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"))
     except OSError as problem:
         raise InputError(f"cannot read settings file {path}: {problem.strerror}") from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as problem:
-        raise InputError(f"settings file {path} is not valid TOML: {' '.join(str(problem).split())}") from None
+    except UnicodeDecodeError:
+        raise InputError(f"settings file {path} is not text this tool can read; save it as UTF-8") from None
+    except tomllib.TOMLDecodeError as problem:
+        raise InputError(f"settings file {path} is not valid TOML: {' '.join(str(problem).split())}. Numbers are "
+                         'plain, such as 85000 and 22, and words go in "straight quotes"') from None
     return build(override(data, assignments))

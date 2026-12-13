@@ -54,17 +54,19 @@ python -m planner my-plan.toml --set pay.salary=90000 --set growth.yearly_return
 
 ## Settings
 
-Only `[pay]` and `[plan]` are required. Percents are plain numbers: `22` means 22%.
+Settings in **bold** are required, in an optional section only once you use it. Only `[pay]` and `[plan]` are
+required. Percents are plain numbers: `22` means 22%.
 
 ### [pay]
 
 | Setting | Meaning |
 |---|---|
-| `salary` | Yearly base salary before tax, without bonuses |
-| `frequency` | `weekly`, `biweekly`, `semimonthly` or `monthly` |
-| `next_payday` | The first payday a change can still reach. Changes often take one or two paychecks |
+| **`salary`** | Yearly base salary before tax, without bonuses |
+| **`frequency`** | `weekly`, `biweekly`, `semimonthly` or `monthly` |
+| **`next_payday`** | The first payday a change can still reach. Changes often take one or two paychecks |
 | `paychecks_left` | Use this instead of `next_payday` to count the paychecks yourself |
 | `contributed_so_far` | What you have contributed this year at all employers, traditional plus Roth |
+| `paid_so_far` | Gross pay from this employer this year, from your pay stub. Counts toward `pay_limit`. Without it, your current salary since January is assumed, which is wrong after a bonus, a raise or a mid-year start |
 | `bonuses` | A list such as `[{ date = 2027-03-12, amount = 8000 }]`. The date must be a payday |
 | `raises` | A list such as `[{ date = 2027-07-01, salary = 105000 }]`. It starts on the next payday |
 
@@ -72,17 +74,18 @@ With `paychecks_left`, write `paycheck = 5` in place of `date`.
 
 ### [plan]
 
-Your plan's rules page or Summary Plan Description has `max_percent`, `match` and `true_up`. The IRS publishes the
-limits each autumn.
+Your plan's rules page or Summary Plan Description has `max_percent`, `match` and `true_up`. The IRS announces the
+limits each autumn: search irs.gov for the elective deferral limit, the annual compensation limit and the annual
+additions limit.
 
 | Setting | Meaning |
 |---|---|
-| `irs_max` | IRS limit on your own contributions this year, including any catch-up amount |
-| `pay_limit` | IRS limit on the pay a match may count |
-| `max_percent` | The most your plan takes from a paycheck, all contribution types together |
-| `match` | Your employer's match, described below |
+| **`irs_max`** | The elective deferral limit, plus the catch-up amount if you are 50 or older (larger at ages 60 to 63, if your plan allows it). Use a lower number if your plan gave you one, as some do for highly paid employees, or if you want to contribute less |
+| **`pay_limit`** | The annual compensation limit: the most pay a match may count |
+| **`max_percent`** | The most your plan takes from a paycheck, all contribution types together, or the most you can spare |
+| **`match`** | Your employer's match, described below |
 | `true_up` | Whether the plan repays missed match: `none`, `year-end` or `every-check` |
-| `total_limit` | IRS limit on your contributions plus your employer's. Needed only for after-tax contributions |
+| `total_limit` | The annual additions limit, on your contributions plus your employer's. It is per employer and leaves out catch-up contributions, so add your catch-up amount and anything you contributed at an earlier employer this year. Needed only for after-tax contributions |
 | `match_cap` | The most match your plan pays in a year, in dollars, if it has such a cap. Needs the match in cents |
 | `matched_so_far` | Employer match already paid this year. Counts toward `total_limit` and `match_cap` |
 
@@ -99,8 +102,18 @@ For the match, write the cents your employer adds per dollar, then the percent o
 |---|---|
 | `type` | `roth`, `traditional`, or `best`, which splits them using your `[retirement]` guess |
 | `traditional_so_far` | How much of `contributed_so_far` was traditional |
+| `traditional_max` | The most traditional dollars you may contribute this year, counting `traditional_so_far`. Anything beyond it is Roth, whatever the `type` |
 | `after_tax` | Extra after-tax dollars to contribute this year, beyond the IRS maximum. Assumed to earn no match |
 | `after_tax_converted_to_roth` | `true` if your plan converts them to Roth, so the growth is never taxed |
+
+You need `traditional_max` if your catch-up contributions must be Roth. That is so when your wages from this employer
+last year, as counted for Social Security tax, were above a threshold the IRS sets each year in the notice that
+announces the limits. For 2027 contributions it is $155,000 of 2026 wages
+([Notice 2026-66](https://www.irs.gov/pub/irs-drop/n-26-66.pdf)). Set `traditional_max` to the elective deferral limit
+without the catch-up amount. The earliest paychecks are then traditional until it is reached. Roth leaves less
+take-home, so under a `minimum` the later paychecks may give less. If your wages were above the threshold and your
+plan has no Roth option, you cannot make catch-up contributions: leave `traditional_max` out and leave the catch-up
+amount out of `irs_max`.
 
 ### [growth]
 
@@ -115,7 +128,7 @@ state rates together.
 
 | Setting | Meaning |
 |---|---|
-| `rate` | Percent on your top dollars of income |
+| **`rate`** | Percent on your top dollars of income |
 | `dollars_at_rate` | How many of your dollars are in that bracket, before any traditional contributions |
 | `next_rate` | Percent in the bracket below |
 
@@ -140,8 +153,8 @@ From one recent regular pay stub, without a bonus. This adds take-home pay to th
 
 | Setting | Meaning |
 |---|---|
-| `take_home` | What reached your bank account |
-| `contributed_percent` | The percent you were contributing on that stub |
+| **`take_home`** | What reached your bank account |
+| **`contributed_percent`** | The percent you were contributing on that stub |
 | `contributed_type` | `roth` or `traditional` |
 | `minimum` | Never plan a paycheck that leaves less than this |
 
@@ -149,8 +162,8 @@ From one recent regular pay stub, without a bonus. This adds take-home pay to th
 
 | Setting | Meaning |
 |---|---|
-| `tax_rate` | Your guess at the tax rate, federal plus state, on withdrawals |
-| `years_away` | Years until you withdraw |
+| **`tax_rate`** | Your guess at the tax rate, federal plus state, on withdrawals |
+| **`years_away`** | Years until you withdraw |
 | `yearly_return` | Assumed return until then, default 7 |
 | `gains_tax_rate` | Tax on gains in an ordinary account, default 15 |
 
@@ -183,7 +196,9 @@ From one recent regular pay stub, without a bonus. This adds take-home pay to th
   to the best possible but not always the best.
 - It does not model dividends in the ordinary account, IRAs or HSAs.
 - Paydays are not moved for weekends or holidays. It warns you when that could change the tax year.
-- Returns are an assumption. Investing early loses to even contributions in a falling year.
+- Returns are an assumption. Investing early loses to even contributions in a falling year. Vanguard found that
+  investing at once beat spreading the money over three months 68% of the time, a year later (MSCI World, 1976-2022:
+  [paper](https://corporate.vanguard.com/content/dam/corp/research/pdf/cost_averaging_invest_now_or_temporarily_hold_your_cash.pdf)).
 - It does not know about debt, emergency savings or a job change later in the year.
 
 This is a calculator, not financial or tax advice.
