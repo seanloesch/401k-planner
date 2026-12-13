@@ -47,6 +47,18 @@ def test_true_up(true_up, in_year, later):
     assert (round(sum(paid), 2), round(after, 2)) == (in_year, later)
 
 
+# The same year with a cap. Each paycheck earns 200, so 3,000 is reached at paycheck 15 and 4,000 never is in the year.
+@pytest.mark.parametrize("true_up, cap, in_year, later", [
+    ("none", 3000, 3000, 0), ("year-end", 3000, 3000, 0), ("every-check", 3000, 3000, 0),
+    ("none", 4000, 3400, 0), ("year-end", 4000, 3400, 600), ("every-check", 4000, 4000, 0),
+    ("none", 0, 0, 0), ("year-end", 0, 0, 0), ("every-check", 0, 0, 0), ("year-end", 9000, 3400, 1800)])
+def test_match_cap(true_up, cap, in_year, later):
+    paid, after = compute_match([5000.0] * 26, [1500.0] * 17 + [0.0] * 9, [(4, 1.0)], true_up, cap)
+    assert (round(sum(paid), 2), round(after, 2)) == (in_year, later)
+    if true_up == "none" and cap == 3000:
+        assert paid[14:16] == [200, 0]
+
+
 def test_every_check_true_up_catches_up_after_a_slow_start():
     paid, _ = compute_match([1000.0] * 3, [0.0, 0.0, 120.0], [(4, 1.0)], "every-check")
     assert paid == pytest.approx([0, 0, 120])
@@ -66,6 +78,15 @@ def test_full_match_checks():
     assert full_match_checks([1000] * 4, [0, 0, 0, 200], TWO_TIERS, "every-check") == 1
 
 
+def test_full_match_checks_stop_asking_at_the_cap():
+    # A full paycheck earns 40. With 60 to pay, the second is owed only 20 and the rest nothing.
+    assert full_match_checks([1000] * 4, [50, 50, 0, 0], TWO_TIERS, "none", 60) == 4
+    assert full_match_checks([1000] * 4, [20, 50, 50, 0], TWO_TIERS, "none", 60) == 3
+    assert full_match_checks([1000] * 4, [20, 0, 0, 0], TWO_TIERS, "none", 60) == 0
+    assert full_match_checks([1000] * 4, [50, 0, 0, 10], TWO_TIERS, "every-check", 60) == 2  # 40, 50, 50, 60
+    assert full_match_checks([1000] * 4, [50, 0, 0, 0], TWO_TIERS, "none", 0) == 4
+
+
 pay_lists = st.lists(st.tuples(st.floats(1, 50000), st.integers(0, 80)), min_size=1, max_size=20)
 tier_lists = st.lists(st.tuples(st.integers(1, 10), st.integers(1, 200)), max_size=3).map(
     lambda found: [(width, cents / 100) for width, cents in sorted(found, key=lambda t: -t[1])])
@@ -80,6 +101,19 @@ def test_true_ups_never_pay_less_and_agree_with_each_other(checks, tiers):
     assert none <= yearly + 1e-6
     assert sum(paid) + later == pytest.approx(max(none, yearly))
     assert sum(compute_match(pays, put_in, tiers, "every-check")[0]) >= yearly - 1e-6
+
+
+@given(pay_lists, tier_lists, st.floats(0, 20000), st.sampled_from(["none", "year-end", "every-check"]))
+def test_a_cap_only_cuts_the_match_off(checks, tiers, cap, true_up):
+    pays, put_in = [p for p, _ in checks], [p * c / 100 for p, c in checks]
+    free, free_later = compute_match(pays, put_in, tiers, true_up)
+    paid, later = compute_match(pays, put_in, tiers, true_up, cap)
+    assert sum(paid) + later == pytest.approx(min(cap, sum(free) + free_later))
+    total = 0
+    for got, uncapped in zip(paid, free):  # paid in the same order until the cap is reached
+        if true_up != "every-check":
+            assert got == pytest.approx(min(uncapped, cap - total))
+        total += got
 
 
 @given(st.floats(1, 50000), st.floats(0, 50000), tier_lists)

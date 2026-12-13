@@ -15,6 +15,8 @@ pay_limit = 375000           # IRS limit on the pay a match may count
 max_percent = 50             # the most your plan takes from a paycheck
 match = "100c:3%+50c:2%"     # 100 cents on the dollar for the first 3% of pay, then 50 cents for the next 2%
 true_up = "none"             # none, year-end or every-check
+# match_cap = 3000           # the most match your plan pays in a year, if it has such a cap
+# matched_so_far = 0         # match already paid this year; counts toward match_cap
 
 # Everything below is optional.
 

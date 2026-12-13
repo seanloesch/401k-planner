@@ -1,5 +1,6 @@
 """Puts the pieces together into one plan."""
 from itertools import groupby
+from math import inf
 
 from planner.errors import EPS
 from planner.kinds import after_tax_value, best_split, break_even, value_at_retirement
@@ -52,7 +53,7 @@ def compare_kinds(s, contributed, chosen, held_back, roth_fits):
     return {"slices": slices, "choices": choices}
 
 
-def find_warnings(s, pays, eligible, caps, contributions, after_tax):
+def find_warnings(s, pays, eligible, caps, contributions, after_tax, match_left, matched):
     found = []
     total_in = sum(contributions)
     room = s.irs_max - s.contributed_so_far
@@ -75,10 +76,12 @@ def find_warnings(s, pays, eligible, caps, contributions, after_tax):
             found.append(f"{short} of {s.left} paychecks are below your take-home minimum even with no contribution.")
     if s.tiers:
         need = min_percent(s.tiers)
+        capped = matched >= match_left - EPS  # the plan pays no more, so no match is lost
         if s.true_up == "every-check":
             short = total_in < sum(eligible) * need / 100 - EPS
         else:
             short = full_match_checks(eligible, contributions, s.tiers, s.true_up) < len(pays)
+        short = short and not capped
         if short and min(caps) < need:
             found.append(f"Some paychecks cannot give {need}% and still leave your take-home minimum, "
                          "so part of the match is lost.")
@@ -95,7 +98,10 @@ def find_warnings(s, pays, eligible, caps, contributions, after_tax):
         if s.true_up != "none" and s.contributed_so_far > 0:
             found.append("True-up figures cover the remaining paychecks only; contributions "
                          "already made are not credited toward the match.")
-        if sum(eligible) < sum(pays) - EPS:
+        if capped:
+            found.append(f"The match reaches your plan's yearly cap of ${s.match_cap:,.2f}, so nothing is held back "
+                         "for the match after that.")
+        elif sum(eligible) < sum(pays) - EPS:
             kept = all(c >= pay * min(need, cap) / 100 - EPS for c, pay, cap in zip(contributions, pays, caps))
             found.append("Your pay passes the IRS compensation limit, so the match shown stops there. Plans "
                          "differ on when that happens; " + (
@@ -112,12 +118,13 @@ def build_plan(s):
     eligible = eligible_pay(pays, wages_so_far(s), s.pay_limit)
     room = max(0.0, s.irs_max - s.contributed_so_far)
     factors = growth_factors(s.left, s.periods, s.yearly_return)
+    match_left = inf if s.match_cap is None else max(0.0, s.match_cap - s.matched_so_far)
     roth_caps, pretax_caps = ([most_percent(s, pay, 0, 0, pretax) for pay in pays] for pretax in (False, True))
 
     def draft(caps):
         """(caps, the schedules under them, the traditional percents of the recommended one)."""
         options = schedules(pays, eligible, room, caps, s.tiers, s.true_up,
-                            growth_factors(s.left, s.periods, max(0.0, s.yearly_return)))
+                            growth_factors(s.left, s.periods, max(0.0, s.yearly_return)), match_left)
         percents = options["recommended"]
         if s.type != "best":
             return caps, options, percents if s.type == "traditional" else [0] * s.left
@@ -131,7 +138,7 @@ def build_plan(s):
         ordinary account. The match is taxed in retirement, like traditional."""
         _, options, traditional = draft
         put_in, pre = dollars(pays, options["recommended"]), sum(dollars(pays, traditional))
-        paid, later = compute_match(eligible, put_in, s.tiers, s.true_up)
+        paid, later = compute_match(eligible, put_in, s.tiers, s.true_up, match_left)
         match = sum(paid) + later
         return round(match, 2), round(value_at_retirement(
             sum(put_in) + match, pre + match, s.tax.saved(pre, s.traditional_so_far) - sum(put_in), s.retirement), 2)
@@ -150,7 +157,7 @@ def build_plan(s):
     comparison = []
     for name, percents in options.items():
         put_in = dollars(pays, percents)
-        paid, later = compute_match(eligible, put_in, s.tiers, s.true_up)
+        paid, later = compute_match(eligible, put_in, s.tiers, s.true_up, match_left)
         invested = [c + m for c, m in zip(put_in, paid)] if s.rate_known else put_in
         growth = sum(x * (factor - 1) for x, factor in zip(invested, factors))
         comparison.append({
@@ -158,14 +165,15 @@ def build_plan(s):
             "contributed": round(sum(put_in), 2),
             "match": round(sum(paid), 2) if s.rate_known else None,
             "true_up_after_year_end": round(later, 2) if s.rate_known else None,
-            "full_match_paychecks": full_match_checks(eligible, put_in, s.tiers, s.true_up) if s.tiers else None,
+            "full_match_paychecks": full_match_checks(eligible, put_in, s.tiers, s.true_up, match_left)
+            if s.tiers else None,
             "growth_by_year_end": round(growth, 2),
             "profit": round(sum(paid) + later + growth, 2) if s.rate_known else None,
         })
 
     percents = options["recommended"]
     contributions = dollars(pays, percents)
-    paid, later = compute_match(eligible, contributions, s.tiers, s.true_up)
+    paid, later = compute_match(eligible, contributions, s.tiers, s.true_up, match_left)
 
     held_back = sum(dollars(pays, caps)) < room - EPS and pretax_caps != roth_caps
     kinds = compare_kinds(s, sum(contributions), sum(dollars(pays, traditional)), held_back,
@@ -210,4 +218,4 @@ def build_plan(s):
         "after_tax": {"contributed": round(sum(extra), 2), "value_at_retirement": round(
             after_tax_value(sum(extra), s.after_tax_converted_to_roth, s.retirement), 2) if s.retirement else None}
         if s.after_tax else None,
-        "warnings": find_warnings(s, pays, eligible, caps, contributions, extra)}
+        "warnings": find_warnings(s, pays, eligible, caps, contributions, extra, match_left, sum(paid) + later)}

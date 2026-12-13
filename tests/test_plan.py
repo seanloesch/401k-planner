@@ -31,6 +31,9 @@ def test_flat_pay():
 
 def test_bonus_and_raise():
     result = plan(BONUS_AND_RAISE)
+    # 5% everywhere is 8,875 and 70% more of three paychecks is 12,115.38. That leaves 3,509.62: 60% of paycheck 4
+    # wastes 48.08. 56% of it and 1% of the bonus paycheck, 257.69, would waste 21.15, but that earns 88 cents more
+    # and is one more percent to set.
     assert runs(result) == [(75, 3), (65, 1), (5, 22)]
     assert (row(result)["contributed"], row(result)["match"]) == (24451.92, 8875.00)
 
@@ -88,6 +91,103 @@ def test_falling_year_keeps_the_schedule_and_shows_the_cost():
     assert row(result)["growth_by_year_end"] < row(result, "even")["growth_by_year_end"] < 0
 
 
+# Uneven pay with scarce room
+
+def test_a_bonus_with_scarce_room_earns_the_match_it_can():
+    # Paychecks of 3,000, 3,000 and 10,500 with 531.17 of room, as worked out in test_schedule.
+    result = plan({"pay.salary": 36000, "pay.frequency": "monthly", "pay.paychecks_left": 3, "plan.irs_max": 531.17,
+                   "pay.bonuses": [{"paycheck": 3, "amount": 7500}], "plan.match": "100c:4%"})
+    assert [p["percent"] for p in result["paychecks"]] == [4, 3, 3]
+    assert (row(result)["match"], result["unused_room"]) == (525, 6.17)
+    assert row(result)["profit"] == max(c["profit"] for c in result["comparison"])
+
+
+def test_a_bonus_too_large_for_the_room():
+    result = plan({"pay.paychecks_left": 3, "pay.contributed_so_far": 24000,
+                   "pay.bonuses": [{"paycheck": 2, "amount": 40000}]})
+    paid = result["paychecks"]
+    assert [p["percent"] for p in paid] == [5, 0, 3] and row(result)["match"] == 461.54
+    # No whole percents earn more. 9% of a regular paycheck is already over the 500 of room.
+    fits = [p for p in itertools.product(range(9), repeat=3)
+            if sum(x["gross"] * q / 100 for x, q in zip(paid, p)) <= 500]
+    most = max(sum(x["gross"] * min(q, 5) / 100 for x, q in zip(paid, p)) for p in fits)
+    assert most == pytest.approx(461.54, abs=0.01)
+    assert warned(result, "part of the match is lost")
+
+
+# A yearly cap on the match. In the flat plan a paycheck of 5,769.23 earns 288.46, so 3,000 is ten paychecks and 2%
+# of the eleventh.
+
+CAP = {"plan.match_cap": 3000}
+NO_MATCH = {"plan.match": "none"}
+
+
+def test_match_cap_reached_mid_year():
+    result = plan(CAP)
+    # The match needs 3,000 of the room. Of the other 21,500, 70% more of five paychecks is 20,192.31 and 22% more of
+    # the sixth is 1,269.23.
+    assert runs(result) == [(75, 5), (27, 1), (5, 4), (2, 1), (0, 15)]
+    assert (row(result)["contributed"], row(result)["match"]) == (24461.54, 3000)
+    assert [p["match"] for p in result["paychecks"]][9:12] == [288.46, 115.38, 0]
+    assert row(result)["full_match_paychecks"] == 26
+    assert (row(result, "even")["match"], row(result, "maximum then zero")["match"]) == (3000, 1730.77)
+    assert row(result)["profit"] == max(c["profit"] for c in result["comparison"])
+    assert len(result["warnings"]) == 1 and warned(result, "yearly cap of $3,000.00")
+
+
+def test_match_cap_counts_match_already_paid():
+    # 1,000 is three paychecks and part of a fourth, which give 75% anyway.
+    partly, reached = plan({**CAP, "plan.matched_so_far": 2000}), plan({**CAP, "plan.matched_so_far": 3000})
+    assert runs(partly) == runs(reached) == runs(plan(NO_MATCH))
+    assert (row(partly)["match"], row(reached)["match"]) == (1000, 0)
+    assert row(reached)["profit"] == row(plan(NO_MATCH))["profit"]
+    assert row(plan({**CAP, "plan.matched_so_far": 4000})) == row(reached)
+    assert len(reached["warnings"]) == 1 and warned(reached, "yearly cap")
+
+
+def test_match_cap_never_reached_changes_nothing():
+    assert plan({"plan.match_cap": 7500.01}) == plan()
+    assert plan({"plan.match_cap": 9000, **BONUS_AND_RAISE}) == plan(BONUS_AND_RAISE)
+    assert plan({"plan.match_cap": 9000, "plan.true_up": "year-end"}) == plan({"plan.true_up": "year-end"})
+
+
+def test_match_cap_with_each_true_up():
+    every, yearly = plan({**CAP, "plan.true_up": "every-check"}), plan({**CAP, "plan.true_up": "year-end"})
+    assert runs(every) == runs(plan(NO_MATCH)) and row(every)["match"] == 3000
+    assert [p["match"] for p in every["paychecks"]][9:12] == [288.46, 115.38, 0]
+    assert runs(yearly) == runs(plan(CAP)) and row(yearly)["true_up_after_year_end"] == 0
+    # Stopping after six paychecks earns 1,730.77 in the year. The true-up then pays up to the cap, not up to 7,500.
+    assert row(yearly, "maximum then zero")["true_up_after_year_end"] == 1269.23
+    assert not warned(every, "lost") and not warned(yearly, "lost")
+
+
+def test_match_cap_with_a_bonus():
+    # The bonus paycheck earns 1,288.46. With the four before it and one after, that is 2,730.77, and paycheck 7
+    # needs over 4% to earn the last 269.23. Those seven take 3,019.23 at 5%. Of the other 21,480.77, 70% more of
+    # four paychecks is 16,153.85, 20% more of the bonus paycheck is 5,153.85 and 3% more of paycheck 6 is 173.08.
+    result = plan({**CAP, "pay.bonuses": [{"paycheck": 5, "amount": 20000}]})
+    assert runs(result) == [(75, 4), (25, 1), (8, 1), (5, 1), (0, 19)]
+    assert [p["match"] for p in result["paychecks"]][4:8] == [1288.46, 288.46, 269.23, 0]
+    assert (row(result)["contributed"], row(result)["match"]) == (24500, 3000)
+    assert row(result)["profit"] == max(c["profit"] for c in result["comparison"])
+
+
+def test_match_cap_in_a_falling_year():
+    result = plan({**CAP, "growth.yearly_return": -10})
+    assert runs(result) == runs(plan(CAP)) == runs(plan({**CAP, "growth.yearly_return": 0}))
+    assert row(result)["match"] == 3000
+    assert row(result)["growth_by_year_end"] < row(result, "even")["growth_by_year_end"] < 0
+    assert warned(result, "falling year") and not warned(result, "lost")
+
+
+def test_match_cap_reached_before_the_pay_limit():
+    # 25,000 a paycheck: 5% of eight earns 8,000, 3% of the ninth earns 750 and 1% of the tenth earns 250.
+    result = plan({"pay.salary": 650000, "plan.match": "100c:3%+50c:2%", "plan.match_cap": 9000})
+    assert runs(result) == [(59, 1), (5, 7), (3, 1), (1, 1), (0, 16)] and row(result)["match"] == 9000
+    assert row(result)["profit"] == 11032.68  # 5% of four, 3% of six and 2% of the next earned 11,026.05
+    assert len(result["warnings"]) == 1 and warned(result, "yearly cap")
+
+
 # The IRS limit on pay the match may count
 
 def test_match_stops_at_the_pay_limit():
@@ -129,6 +229,14 @@ def test_scarce_room_late_in_the_year():
     assert [p["percent"] for p in result["paychecks"]] == [6, 4] + [0] * 7
     assert row(result)["match"] == 1400
     assert not warned(result, "on purpose") and not warned(result, "match is lost")
+
+
+def test_equal_match_rates_on_part_of_a_paycheck_stay_in_order():
+    # Six paychecks of 54,482.28 came before, so the match counts 48,106.34 of the first one left: 1% of that at 200
+    # cents and 7% at 25. Rounding once made two of those percents look unequal, and the later one was dropped.
+    result = plan({"pay.salary": 653787.31, "pay.frequency": "monthly", "pay.paychecks_left": 6,
+                   "plan.max_percent": 100, "plan.irs_max": 25500, "plan.match": "200c:1%+25c:7%"})
+    assert runs(result) == [(46, 1), (0, 5)] and row(result)["match"] == 1803.99
 
 
 def test_pay_before_this_plan_counts_toward_the_pay_limit():
@@ -221,6 +329,16 @@ def test_best_goes_traditional_to_reach_the_match():
         assert not warned(best, "match is lost")
 
 
+def test_best_lets_the_better_type_decide_when_the_cap_is_reached_either_way():
+    # As above, 3% Roth earns 2,250 and 5% traditional 3,000. Under a cap of 2,250 neither earns more match.
+    low = {**MODEST, **RETIREMENT, "paycheck.minimum": 2265, "contributions.type": "best", "plan.match_cap": 2250}
+    roth, traditional = plan({**low, "retirement.tax_rate": 40}), plan({**low, "retirement.tax_rate": 15})
+    assert runs(roth) == runs(roth, "roth_percent") == [(3, 26)]
+    assert runs(traditional) == runs(traditional, "traditional_percent") == [(5, 26)]
+    assert row(roth)["match"] == row(traditional)["match"] == 2250
+    assert not warned(roth, "match is lost")
+
+
 def test_traditional_wins_up_to_todays_rate_when_take_home_is_the_limit():
     # One tax rate. 379.74 to spare: 13% Roth, or 16% when at least 13% of it is traditional, which leaves
     # 2,379.74 - 461.54 + 22% of 375.00 = 2,000.70. Both are far below the IRS maximum. Traditional puts in more
@@ -279,6 +397,12 @@ def test_total_limit_counts_everything():
     assert result["after_tax"]["contributed"] == 3000
     assert warned(result, "after-tax contributions fits")
     assert plan({**AFTER_TAX, "plan.total_limit": 20000})["after_tax"]["contributed"] == 0
+
+
+def test_match_cap_leaves_more_room_under_the_total_limit():
+    # As above, but the cap stops the match at 2,000: 32,000 less 25,500 of yours, 1,500 of match and 500 before
+    result = plan({**AFTER_TAX, "plan.total_limit": 32000, "plan.matched_so_far": 500, "plan.match_cap": 2000})
+    assert (row(result)["match"], result["after_tax"]["contributed"]) == (1500, 4500)
 
 
 def test_after_tax_respects_the_minimum_take_home():
@@ -374,16 +498,25 @@ def test_rules_that_always_hold(base, tax):
         assert sum(part["dollars"] for part in result["kinds"]["slices"]) == pytest.approx(yours, abs=0.1)
 
 
+UNEVEN = {"pay.salary": 36000, "pay.frequency": "monthly", "pay.paychecks_left": 3, "pay.contributed_so_far": 0,
+          "pay.bonuses": [{"paycheck": 3, "amount": 7500}], "pay.raises": [], "plan.irs_max": 531.17,
+          "plan.max_percent": 50}
+
+
 @hypothesis_settings(max_examples=100, deadline=None)
-@given(plans, st.sampled_from(["none", "50c:6%", "100c:3%+50c:2%", "200c:1%+25c:7%"]), st.floats(0, 12))
-def test_recommended_is_never_beaten(base, match, yearly_return):
-    s = settings({**base, "plan.match": match, "growth.yearly_return": yearly_return, "plan.true_up": "none",
-                  "plan.pay_limit": 1e9, "contributions.after_tax": 0})
+@given(plans, st.sampled_from(["none", "50c:6%", "100c:3%+50c:2%", "200c:1%+25c:7%"]), st.floats(0, 12),
+       st.sampled_from(["none", "every-check"]), st.sampled_from([None, None, 0, 700, 4000]), st.integers(1, 13))
+@example(UNEVEN, "100c:4%", 7, "none", None, 3)  # the even schedule earned 525 of match and the recommended one 450
+def test_recommended_is_never_beaten(base, match, yearly_return, true_up, match_cap, bonus_paycheck):
+    bonuses = [{**bonus, "paycheck": min(bonus_paycheck, base["pay.paychecks_left"])} for bonus in base["pay.bonuses"]]
+    s = settings({**base, "pay.bonuses": bonuses, "plan.match": match, "growth.yearly_return": yearly_return,
+                  "plan.true_up": true_up, "plan.match_cap": match_cap, "plan.pay_limit": 1e9,
+                  "plan.total_limit": None, "contributions.after_tax": 0})
     result = build_plan(s)
-    largest = max(p["gross"] for p in result["paychecks"])
-    assert row(result)["profit"] >= max(c["profit"] for c in result["comparison"]) - 2 * largest * 0.02
+    assert row(result)["profit"] == max(c["profit"] for c in result["comparison"])
     need = min_percent(s.tiers)
-    if sum(p["gross"] for p in result["paychecks"]) * need / 100 <= s.irs_max - s.contributed_so_far - 0.5:
+    if (sum(p["gross"] for p in result["paychecks"]) * need / 100 <= s.irs_max - s.contributed_so_far - 0.5
+            and match_cap is None and true_up == "none"):
         assert min(p["percent"] for p in result["paychecks"]) >= need
 
 

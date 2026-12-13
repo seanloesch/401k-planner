@@ -83,7 +83,8 @@ limits each autumn.
 | `match` | Your employer's match, described below |
 | `true_up` | Whether the plan repays missed match: `none`, `year-end` or `every-check` |
 | `total_limit` | IRS limit on your contributions plus your employer's. Needed only for after-tax contributions |
-| `matched_so_far` | Employer match already paid this year. Counts toward `total_limit` |
+| `match_cap` | The most match your plan pays in a year, in dollars, if it has such a cap. Needs the match in cents |
+| `matched_so_far` | Employer match already paid this year. Counts toward `total_limit` and `match_cap` |
 
 For the match, write the cents your employer adds per dollar, then the percent of pay it covers. Join steps with `+`.
 
@@ -158,6 +159,11 @@ From one recent regular pay stub, without a bonus. This adds take-home pay to th
 - **When:** each 1% of each paycheck is valued at what it would be worth at year-end, match and growth included. The
   most valuable ones are filled first. Tax is not part of this, because your tax for the year does not depend on when
   you contribute.
+- **Uneven pay:** with a bonus or raise, 1% of one paycheck costs more than 1% of another, and a large one may not
+  fit after smaller ones are taken. So the tool also tries each paycheck's next percent first and keeps what earns
+  more. A schedule that has you change your percent one more time is kept only if it earns $5 more.
+- **A match cap:** once the match reaches `match_cap`, later paychecks earn none, so nothing is held back for them
+  and the dollars go in earlier.
 - **Which type:** traditional saves tax at today's rate, Roth saves it at your rate in retirement. When the plan
   takes the same dollars either way, the tax that traditional saves is assumed to be invested in an ordinary account.
   When your take-home minimum is the limit, that tax saving lets a paycheck give more, so the two rates are compared
@@ -172,7 +178,10 @@ From one recent regular pay stub, without a bonus. This adds take-home pay to th
   your top rate, and Social Security is not stopped at its yearly limit.
 - Contributions that reach down past two tax brackets are treated as if they stayed in the second.
 - The traditional or Roth answer rests on your guess at a future tax rate. Nobody knows that rate.
-- It does not model a yearly dollar cap on the match, dividends in the ordinary account, IRAs or HSAs.
+- You can only set whole percents, so room smaller than 1% of a paycheck stays unused. The tool does not count on
+  payroll cutting a contribution short at the IRS maximum. With uneven pay, the whole percents it picks are close
+  to the best possible but not always the best.
+- It does not model dividends in the ordinary account, IRAs or HSAs.
 - Paydays are not moved for weekends or holidays. It warns you when that could change the tax year.
 - Returns are an assumption. Investing early loses to even contributions in a falling year.
 - It does not know about debt, emergency savings or a job change later in the year.
