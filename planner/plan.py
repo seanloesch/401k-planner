@@ -59,7 +59,8 @@ def compare_kinds(s, contributed, allowed, chosen, held_back, roth_fits):
     return {"slices": slices, "choices": choices}
 
 
-def find_warnings(s, pays, eligible, caps, contributions, after_tax, match_left, matched, today):
+def find_warnings(s, pays, eligible, caps, widest, contributions, unused, after_tax, match_left, matched, today):
+    """caps: the most each paycheck gives in this plan. widest: the most it could give as traditional."""
     found = []
     if s.dates and s.dates[0].year < today.year:
         found.append(f"pay.next_payday {s.dates[0]} is in a past year, so this plan is for {s.dates[0].year}.")
@@ -72,8 +73,11 @@ def find_warnings(s, pays, eligible, caps, contributions, after_tax, match_left,
     if room < -EPS:
         found.append(f"You are ${-room:,.2f} over the IRS maximum. Ask the plan to return "
                      "the excess by April 15 of next year, or it can be taxed twice.")
+    elif sum(dollars(pays, caps)) < sum(dollars(pays, widest)) - EPS and sum(dollars(pays, caps)) < room - EPS:
+        found.append(f"${unused:,.2f} of room goes unused on purpose. More fits under your take-home minimum "
+                     "only as traditional, and by your retirement guess that is worth less.")
     elif sum(dollars(pays, caps)) < room - EPS:
-        found.append(f"The IRS maximum is out of reach: ${room - total_in:,.2f} of room goes unused even at the "
+        found.append(f"The IRS maximum is out of reach: ${unused:,.2f} of room goes unused even at the "
                      "most each paycheck allows.")
     if s.yearly_return < 0:
         found.append("The schedule is not changed for a falling year, because you cannot know one is "
@@ -181,11 +185,11 @@ def build_plan(s, today=None):
 
     # Traditional leaves more take-home, so under a minimum it lets a paycheck give more.
     most = roth_caps if s.type in (None, "roth") else pretax_caps
-    chosen = draft(most)
+    widest = chosen = draft(most)
     if s.type == "best" and most != roth_caps:
         # Giving more means more of it has to be traditional. Stopping where Roth does, or where the match
         # does, may be worth more in retirement, but is taken only if it earns as much match.
-        chosen = max(chosen, draft([max(roth, min(cap, need)) for roth, cap in zip(roth_caps, most)]),
+        chosen = max(widest, draft([max(roth, min(cap, need)) for roth, cap in zip(roth_caps, most)]),
                      draft(roth_caps), key=score)
     caps, options, traditional = chosen
 
@@ -245,14 +249,15 @@ def build_plan(s, today=None):
                           "roth_percent": percent - pre if s.type else None, "after_tax_percent": post,
                           "first_date": day_of(start), "last_date": day_of(last)})
         start = last + 1
+    unused = max(0.0, s.irs_max - running)
     return {
         "irs_max": s.irs_max, "already_contributed": s.contributed_so_far,
-        "unused_room": round(max(0.0, s.irs_max - running), 2), "true_up": s.true_up,
+        "unused_room": round(unused, 2), "true_up": s.true_up,
         "yearly_return_percent": round(s.yearly_return * 100, 6), "elections": elections, "paychecks": rows,
         "comparison": comparison, "kinds": kinds,
         "retirement_tax_percent": round(s.retirement.tax_rate * 100, 6) if s.retirement else None,
         "after_tax": {"contributed": round(sum(extra), 2), "value_at_retirement": round(
             after_tax_value(sum(extra), s.after_tax_converted_to_roth, s.retirement), 2) if s.retirement else None}
         if s.after_tax else None,
-        "warnings": find_warnings(s, pays, eligible, caps, contributions, extra, match_left, sum(paid) + later,
-                                  today or date.today())}
+        "warnings": find_warnings(s, pays, eligible, caps, widest[0], contributions, unused, extra, match_left,
+                                  sum(paid) + later, today or date.today())}
