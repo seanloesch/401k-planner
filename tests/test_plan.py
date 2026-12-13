@@ -287,6 +287,23 @@ def test_minimum_that_costs_match():
     assert not warned(result, "even with no contribution")
 
 
+def test_room_left_unused_to_stay_roth_is_not_called_out_of_reach():
+    # 30% Roth leaves 2,379.74 - 865.38 = 1,514.36 and is 22,500 a year. Traditional can give 35% and reach 25,500,
+    # but with a 30% tax rate in retirement that is worth less, so best stays Roth.
+    guess = {**MODEST, "paycheck.minimum": 1500, "retirement.tax_rate": 30, "retirement.years_away": 30}
+    best, traditional, roth = (plan({**guess, "contributions.type": kind}) for kind in ("best", "traditional", "roth"))
+    assert (best["unused_room"], traditional["unused_room"], roth["unused_room"]) == (3000, 0, 3000)
+    assert warned(best, "$3,000.00 of room goes unused on purpose") and not warned(best, "out of reach")
+    assert warned(roth, "out of reach") and traditional["warnings"] == []
+
+
+def test_out_of_reach_names_the_room_left_unused():
+    result = plan({"pay.salary": 45000, "pay.frequency": "semimonthly", "pay.paychecks_left": 5,
+                   "pay.contributed_so_far": 7742.33, "pay.bonuses": [{"paycheck": 5, "amount": 6478.51}],
+                   "plan.irs_max": 32500, "plan.max_percent": 50, "plan.match": "50c:6%"})
+    assert result["unused_room"] == 16830.92 and warned(result, "out of reach: $16,830.92 of room")
+
+
 def test_minimum_that_cannot_be_met():
     result = plan({**MODEST, "paycheck.minimum": 5000})
     assert runs(result) == [(0, 26)]
