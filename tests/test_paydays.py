@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import pytest
 from hypothesis import given, strategies as st
 
-from planner.paydays import PERIODS, may_be_paid_last_year, paydays
+from planner.paydays import PERIODS, last_weekday, may_be_paid_last_year, paydays
 
 
 @pytest.mark.parametrize("first, frequency, count, last, following", [
@@ -71,3 +71,12 @@ def test_fixed_steps_fill_the_year(first, kind):
     ("2027-07-01", False), ("2027-12-31", False)])
 def test_payday_that_may_move_into_december(day, expected):
     assert may_be_paid_last_year(date.fromisoformat(day)) is expected
+
+
+@pytest.mark.parametrize("year, expected", [
+    (2026, "2026-12-31"),    # Thursday
+    (2027, "2027-12-31"),    # Friday
+    (2022, "2022-12-30"),    # December 31 is a Saturday
+    (2023, "2023-12-29")])   # Sunday
+def test_last_weekday(year, expected):
+    assert str(last_weekday(year)) == expected

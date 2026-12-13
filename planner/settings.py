@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from planner.errors import InputError
 from planner.kinds import Retirement
 from planner.match import min_percent, parse_match
-from planner.paydays import PERIODS, paydays
+from planner.paydays import PERIODS, last_weekday, may_be_paid_last_year, paydays
 from planner.tax import Stub, Tax
 
 REQUIRED = object()
@@ -104,6 +104,7 @@ SCHEMA = {
         "frequency": (choice(*PERIODS), REQUIRED),
         "next_payday": (day, None),
         "paychecks_left": (whole(1, 53), None),
+        "paid_before_new_year": (flag, False),
         "contributed_so_far": (number(), 0.0),
         "paid_so_far": (number(), None),
         "bonuses": (items({**EVENT, "amount": (positive, REQUIRED)}), []),
@@ -209,6 +210,12 @@ def build(data):
         raise InputError("pay needs either next_payday or paychecks_left")
     if s.next_payday:
         s.dates, s.following_payday = paydays(s.next_payday, s.frequency)
+        if s.paid_before_new_year and may_be_paid_last_year(s.next_payday):
+            raise InputError(f"pay.next_payday {s.next_payday} is paid in December, so it counts toward last year; "
+                             "use the payday after it")
+        if s.paid_before_new_year and may_be_paid_last_year(s.following_payday):
+            s.dates.append(last_weekday(s.next_payday.year))
+            s.following_payday = None
     elif s.paychecks_left > s.periods + 1:
         raise InputError(f"pay.paychecks_left must be 1-{s.periods + 1} when paid {s.frequency}")
     s.left = len(s.dates) if s.dates else s.paychecks_left

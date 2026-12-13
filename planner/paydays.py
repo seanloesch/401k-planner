@@ -32,6 +32,12 @@ def paydays(first, frequency):
             next(day for day in found if day.year > first.year))
 
 
+def last_weekday(year):
+    """The last Monday to Friday of the year."""
+    end = date(year, 12, 31)
+    return end - timedelta(days=max(0, end.weekday() - 4))
+
+
 def may_be_paid_last_year(day):
     """True if the last business day before this payday falls in the previous year."""
     if day.month != 1:
