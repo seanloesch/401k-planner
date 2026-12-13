@@ -102,6 +102,7 @@ SCHEMA = {
         "true_up": (choice("none", "year-end", "every-check"), "none"),
         "total_limit": (positive, None),
         "matched_so_far": (number(), 0.0),
+        "match_cap": (number(), None),
     },
     "contributions": {
         "type": (choice("roth", "traditional", "best"), None),
@@ -215,6 +216,8 @@ def build(data):
         (s.after_tax and s.total_limit is None, "contributions.after_tax needs plan.total_limit"),
         (s.after_tax and not s.rate_known,
          'contributions.after_tax needs the match rate: write plan.match in cents, such as "100c:5%", not "5%"'),
+        (s.match_cap is not None and not s.rate_known,
+         'plan.match_cap needs the match rate: write plan.match in cents, such as "100c:5%", not "5%"'),
         (s.traditional_so_far > s.contributed_so_far,
          "contributions.traditional_so_far is more than pay.contributed_so_far"),
         (s.type == "best" and not (s.tax and s.retirement),

@@ -1,5 +1,6 @@
 """The employer match."""
 import re
+from math import inf
 
 from planner.errors import EPS, InputError
 
@@ -55,34 +56,32 @@ def match_for(pay, contribution, tiers):
     return total
 
 
-def compute_match(pays, contributions, tiers, true_up):
-    """Return (match paid with each paycheck, true-up paid after year-end)."""
-    if true_up == "every-check":
-        paid, total, pay_so_far, put_in = [], 0.0, 0.0, 0.0
-        for pay, contribution in zip(pays, contributions):
-            pay_so_far += pay
-            put_in += contribution
-            due = max(0.0, match_for(pay_so_far, put_in, tiers) - total)
-            paid.append(due)
-            total += due
-        return paid, 0.0
-    paid = [match_for(pay, c, tiers) for pay, c in zip(pays, contributions)]
-    if true_up == "year-end":
-        return paid, max(0.0, match_for(sum(pays), sum(contributions), tiers) - sum(paid))
-    return paid, 0.0
-
-
-def full_match_checks(pays, contributions, tiers, true_up):
-    """How many paychecks earn the whole match when they are paid."""
-    need = min_percent(tiers) / 100
-    count, pay_so_far, put_in = 0, 0.0, 0.0
+def compute_match(pays, contributions, tiers, true_up, cap=inf):
+    """Return (match paid with each paycheck, true-up paid after year-end). cap is the most the plan still pays."""
+    paid, total, pay_so_far, put_in = [], 0.0, 0.0, 0.0
     for pay, contribution in zip(pays, contributions):
         if true_up == "every-check":
             pay_so_far += pay
             put_in += contribution
+            due = match_for(pay_so_far, put_in, tiers) - total
         else:
-            pay_so_far, put_in = pay, contribution
-        count += put_in >= pay_so_far * need - EPS
+            due = match_for(pay, contribution, tiers)
+        paid.append(max(0.0, min(due, cap - total)))
+        total += paid[-1]
+    if true_up == "year-end":
+        return paid, max(0.0, min(cap, match_for(sum(pays), sum(contributions), tiers)) - total)
+    return paid, 0.0
+
+
+def full_match_checks(pays, contributions, tiers, true_up, cap=inf):
+    """How many paychecks earn all the match on offer when they are paid. Past the cap, none is on offer."""
+    count, total, pay_so_far = 0, 0.0, 0.0
+    for pay, got in zip(pays, compute_match(pays, contributions, tiers, true_up, cap)[0]):
+        every = true_up == "every-check"
+        pay_so_far = pay_so_far + pay if every else pay
+        offered = min(cap, (0.0 if every else total) + match_for(pay_so_far, pay_so_far, tiers))
+        total += got
+        count += total >= offered - EPS
     return count
 
 
