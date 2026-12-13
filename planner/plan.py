@@ -82,10 +82,11 @@ def find_warnings(s, pays, eligible, caps, widest, contributions, unused, after_
     if s.yearly_return < 0:
         found.append("The schedule is not changed for a falling year, because you cannot know one is "
                      "coming. The comparison shows how it would do if one did.")
-    for day in (s.dates[0], s.following_payday) if s.dates else ():
-        if may_be_paid_last_year(day):
+    for day, fix in (((s.dates[0], "use the payday after it as pay.next_payday"),
+                      (s.following_payday, "set pay.paid_before_new_year = true")) if s.dates else ()):
+        if day and may_be_paid_last_year(day):
             found.append(f"The {day} payday may be paid in December because of the holiday or "
-                         f"weekend. If so, it counts toward {day.year - 1}. Ask payroll.")
+                         f"weekend. Ask payroll. If so, it counts toward {day.year - 1}: {fix}.")
     if s.stub:
         short = sum(cash_left(s, pay, 0, 0) < s.stub.minimum - EPS for pay in pays)
         if short:

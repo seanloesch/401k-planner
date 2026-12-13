@@ -5,6 +5,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings as hypothesis_settings, strategies as st
 
 from helpers import RETIREMENT, TAX, TODAY, plan, row, runs, settings
+from planner.errors import InputError
 from planner.match import compute_match, min_percent
 from planner.paydays import PERIODS
 from planner.plan import build_plan, wages_so_far
@@ -772,3 +773,25 @@ def test_break_even_when_no_type_can_give_more():
                    "pay.bonuses": [{"paycheck": 3, "amount": 20000}], "paycheck.minimum": 5000})
     assert [p["percent"] for p in result["paychecks"]] == [0, 0, 5]
     assert result["kinds"]["slices"][0]["break_even_percent"] == 19.13
+
+
+def test_a_january_payday_paid_in_december_counts_this_year():
+    # 2027-01-01 is a holiday, so that check can be paid on Thursday, December 31.
+    dated = {"pay.paychecks_left": None, "pay.next_payday": date(2026, 12, 18), "pay.contributed_so_far": 16000}
+    missed, counted = plan(dated), plan({**dated, "pay.paid_before_new_year": True})
+    assert [p["date"] for p in missed["paychecks"]] == ["2026-12-18"]
+    assert warned(missed, "set pay.paid_before_new_year = true")
+    assert [p["date"] for p in counted["paychecks"]] == ["2026-12-18", "2026-12-31"]
+    assert not warned(counted, "paid in December")
+    by_count = plan({"pay.contributed_so_far": 16000}, paychecks_left=2)
+    assert [p["percent"] for p in counted["paychecks"]] == [p["percent"] for p in by_count["paychecks"]]
+    # A year whose next payday is a working day is left alone.
+    usual = {**dated, "pay.next_payday": date(2027, 1, 15)}
+    assert plan(usual) == plan({**usual, "pay.paid_before_new_year": True})
+
+
+def test_a_first_payday_paid_in_december_is_refused():
+    first = {"pay.paychecks_left": None, "pay.next_payday": date(2027, 1, 1)}
+    assert warned(plan(first), "use the payday after it")
+    with pytest.raises(InputError, match="counts toward last year"):
+        plan({**first, "pay.paid_before_new_year": True})

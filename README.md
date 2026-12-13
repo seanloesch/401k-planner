@@ -65,6 +65,7 @@ required. Percents are plain numbers: `22` means 22%.
 | **`frequency`** | `weekly`, `biweekly`, `semimonthly` or `monthly` |
 | **`next_payday`** | The first payday a change can still reach. Changes often take one or two paychecks |
 | `paychecks_left` | Use this instead of `next_payday` to count the paychecks yourself |
+| `paid_before_new_year` | `true` if payroll pays a January 1 paycheck in December, so it counts toward this year. Used with `next_payday` |
 | `contributed_so_far` | What you have contributed this year at all employers, traditional plus Roth |
 | `paid_so_far` | Gross pay from this employer this year, from your pay stub. Counts toward `pay_limit`. Without it, your current salary since January is assumed, which is wrong after a bonus, a raise or a mid-year start |
 | `bonuses` | A list such as `[{ date = 2027-03-12, amount = 8000 }]`. The date must be a payday |
@@ -195,7 +196,8 @@ From one recent regular pay stub, without a bonus. This adds take-home pay to th
   payroll cutting a contribution short at the IRS maximum. With uneven pay, the whole percents it picks are close
   to the best possible but not always the best.
 - It does not model dividends in the ordinary account, IRAs or HSAs.
-- Paydays are not moved for weekends or holidays. It warns you when that could change the tax year.
+- Paydays are not moved for weekends or holidays, except around New Year with `paid_before_new_year`. It warns you when
+  that could change the tax year.
 - Returns are an assumption. Investing early loses to even contributions in a falling year. Vanguard found that
   investing at once beat spreading the money over three months 68% of the time, a year later (MSCI World, 1976-2022:
   [paper](https://corporate.vanguard.com/content/dam/corp/research/pdf/cost_averaging_invest_now_or_temporarily_hold_your_cash.pdf)).

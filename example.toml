@@ -6,6 +6,7 @@
 salary = 85000               # yearly, before tax, without bonuses
 frequency = "biweekly"       # weekly, biweekly, semimonthly or monthly
 next_payday = 2027-01-15     # the first one a change can still reach; or use paychecks_left = 26
+# paid_before_new_year = true  # if payroll pays a January 1 paycheck in December
 contributed_so_far = 0       # this year, all employers, traditional plus Roth
 # paid_so_far = 0            # gross pay from this employer this year, from your pay stub
 # bonuses = [{ date = 2027-03-12, amount = 8000 }]
