@@ -11,7 +11,7 @@ TWO_TIERS = [(3, 1.0), (2, 0.5)]
 
 def recommend(pays, room, cap, tiers=TWO_TIERS, true_up="none", annual_return=0.07):
     caps = cap if isinstance(cap, list) else [cap] * len(pays)
-    return schedules(pays, room, caps, tiers, true_up, growth_factors(len(pays), 26, annual_return))["recommended"]
+    return schedules(pays, pays, room, caps, tiers, true_up, growth_factors(len(pays), 26, annual_return))["recommended"]
 
 
 # Pay
@@ -77,7 +77,7 @@ def test_tiny_match_loses_to_a_high_return():
 
 def test_even_is_level():
     pays = [1000.0] * 5
-    even = schedules(pays, 1020, [50] * 5, TWO_TIERS, "none", growth_factors(5, 26, 0.07))["even"]
+    even = schedules(pays, pays, 1020, [50] * 5, TWO_TIERS, "none", growth_factors(5, 26, 0.07))["even"]
     assert even == [21, 21, 20, 20, 20]
 
 
@@ -104,6 +104,35 @@ def test_against_every_possible_schedule(case, fill, tiers, annual_return):
     best = max(profit(pays, p, tiers, factors) for p in options)
     slack = 1e-6 if len(set(pays)) == 1 else 1.5 * max(pays) / 100
     assert profit(pays, got, tiers, factors) >= best - slack
+
+
+@given(st.integers(2, 5), st.floats(0, 5), st.integers(1, 7), st.floats(0, 1.1), st.sampled_from([[(3, 1.0)], [(5, 0.5)], TWO_TIERS]),
+       st.sampled_from([0, 0.07, 0.2]))
+def test_against_every_possible_schedule_when_pay_passes_the_limit(count, under, cap, fill, tiers, annual_return):
+    pays = [5000.0] * count
+    counted = [5000.0 * min(1, max(0, under - i)) for i in range(count)]  # `under` paychecks fit under the limit
+    room = fill * count * 50 * cap
+    factors = growth_factors(count, 26, annual_return)
+    got = schedules(pays, counted, room, [cap] * count, tiers, "none", factors)["recommended"]
+
+    def match(percents):
+        total = []
+        for pay, percent in zip(counted, percents):
+            left, total = 50 * percent, total + [0]
+            for width, rate in tiers:
+                total[-1] += min(left, pay * width / 100) * rate
+                left -= min(left, pay * width / 100)
+        return total
+
+    def profit(percents):
+        return sum(m + (50 * p + m) * (f - 1) for p, m, f in zip(percents, match(percents), factors))
+
+    options = [p for p in itertools.product(range(cap + 1), repeat=count) if 50 * sum(p) <= room + 1e-6]
+    assert tuple(got) in options
+    if min(got) >= min(cap, min_percent(tiers)):  # room for the minimum all year, which must cost no match
+        assert sum(match(got)) >= max(sum(match(p)) for p in options) - 1e-6
+    else:
+        assert profit(got) >= max(profit(p) for p in options) - 1e-6
 
 
 @given(st.lists(st.floats(100, 50000), min_size=1, max_size=30), st.floats(0, 60000), st.integers(5, 100))

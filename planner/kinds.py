@@ -27,8 +27,9 @@ class Retirement:
 def break_even(rate_now, retirement=None):
     """Traditional wins if the tax rate in retirement is below this.
 
-    The plan already contributes all it can, so the tax that traditional saves has to be invested in an
-    ordinary account, where the gain is taxed. Without a Retirement the two rates are simply compared.
+    With a Retirement, the plan takes the same dollars either way, so the tax that traditional saves has to be
+    invested in an ordinary account, where the gain is taxed. Without one the two rates are simply compared.
+    That is right when take-home pay is the limit, because the tax saved then goes into the plan.
     """
     return rate_now if retirement is None else rate_now * retirement.taxable / retirement.sheltered
 
@@ -45,12 +46,16 @@ def after_tax_value(dollars, converted, retirement):
     return grown if converted else grown - max(0.0, grown - dollars) * retirement.tax_rate
 
 
-def best_split(tax, already, pays, percents, retirement):
-    """How many of each paycheck's percents should be traditional, earliest paychecks first."""
+def best_split(tax, already, pays, percents, retirement, least=None):
+    """How many of each paycheck's percents should be traditional, earliest paychecks first.
+
+    least is how many must be traditional whatever the retirement guess.
+    """
     def gain(dollars):
         return value_at_retirement(0, dollars, tax.saved(dollars, already), retirement)
 
-    split, total = [0] * len(pays), 0.0
+    split = list(least or [0] * len(pays))
+    total = sum(pay * p / 100 for pay, p in zip(pays, split))
     for i, pay in enumerate(pays):
         while split[i] < percents[i] and gain(total + pay / 100) > gain(total) + EPS:
             split[i], total = split[i] + 1, total + pay / 100

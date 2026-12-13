@@ -1,10 +1,11 @@
+import itertools
 from datetime import date
 
 import pytest
-from hypothesis import HealthCheck, given, settings as hypothesis_settings, strategies as st
+from hypothesis import HealthCheck, example, given, settings as hypothesis_settings, strategies as st
 
 from helpers import RETIREMENT, TAX, plan, row, runs, settings
-from planner.match import min_percent
+from planner.match import compute_match, min_percent
 from planner.paydays import PERIODS
 from planner.plan import build_plan, wages_so_far
 
@@ -103,6 +104,33 @@ def test_a_bonus_can_cross_the_pay_limit():
     assert row(result)["match"] == pytest.approx(375000 * 0.05, abs=0.01)
 
 
+# 650,000 is 25,000 a paycheck, so the first 15 of 26 are under the limit. Each needs 1,250 for its full match.
+
+def test_scarce_room_goes_to_pay_the_match_counts():
+    high = {"pay.salary": 650000, "plan.match": "100c:3%+50c:2%"}
+    result = plan(high)
+    assert row(result)["match"] == 15000  # 4 cents on the dollar of 375,000; 15 x 1,250 fits in 24,500
+    assert [p["percent"] for p in result["paychecks"]][1:] == [5] * 14 + [0] * 11
+    assert warned(result, "does not keep the minimum going") and not warned(result, "on purpose")
+    assert not warned(plan({**high, "plan.true_up": "every-check"}), "keeps the minimum going")
+
+
+def test_the_minimum_keeps_going_past_the_pay_limit_when_there_is_room():
+    result = plan({"pay.salary": 650000, "plan.match": "100c:3%+50c:2%", "plan.irs_max": 37250})  # 26 x 1,250 = 32,500
+    assert row(result)["match"] == 15000 and min(p["percent"] for p in result["paychecks"]) == 5
+    assert warned(result, "keeps the minimum going all year")
+
+
+def test_scarce_room_late_in_the_year():
+    # 17 paychecks of 20,000 are behind us, so the match counts 20,000, then 15,000, then nothing.
+    # 2,000 of room: 5% of the first earns 600 + 200. The second needs 750, so 4%, and earns 450 + 150.
+    result = plan({"pay.salary": 520000, "pay.paychecks_left": 9, "pay.contributed_so_far": 22500,
+                   "plan.match": "100c:3%+50c:2%"})
+    assert [p["percent"] for p in result["paychecks"]] == [6, 4] + [0] * 7
+    assert row(result)["match"] == 1400
+    assert not warned(result, "on purpose") and not warned(result, "match is lost")
+
+
 def test_pay_before_this_plan_counts_toward_the_pay_limit():
     result = plan({"pay.salary": 520000, "pay.paychecks_left": 10, "plan.match": "100c:4%"})
     assert wages_so_far(settings({"pay.salary": 520000, "pay.paychecks_left": 10})) == 320000
@@ -176,6 +204,45 @@ def test_best_split_fills_the_top_bracket():
     assert runs(result) == runs(plan(MODEST))
     worth = {c["choice"]: c["value_at_retirement"] for c in result["kinds"]["choices"]}
     assert worth["this plan"] == max(worth.values())
+
+
+# With nothing contributed the MODEST paycheck leaves 2,884.62 - 284.21 - 220.67 = 2,379.74. A Roth percent costs
+# 28.85 of that. A traditional one saves 22% tax, so it costs 22.50.
+
+def test_best_goes_traditional_to_reach_the_match():
+    low = {**MODEST, **RETIREMENT, "paycheck.minimum": 2265}  # 114.74 to spare: 3% Roth, or 5% traditional
+    roth = plan({**low, "contributions.type": "roth"})
+    assert runs(roth) == [(3, 26)] and row(roth)["match"] == 2250  # 3% of 75,000
+    for rate in (15, 40):  # the match is not given up even when Roth is the better type
+        best = plan({**low, "contributions.type": "best", "retirement.tax_rate": rate})
+        assert runs(best) == runs(best, "traditional_percent") == [(5, 26)]
+        assert row(best)["match"] == 3000  # 3%, and half of 2%
+        assert best["paychecks"][0]["take_home"] == pytest.approx(2379.74 - 5 * 22.50, abs=0.02)
+        assert not warned(best, "match is lost")
+
+
+def test_traditional_wins_up_to_todays_rate_when_take_home_is_the_limit():
+    # One tax rate. 379.74 to spare: 13% Roth, or 16% when at least 13% of it is traditional, which leaves
+    # 2,379.74 - 461.54 + 22% of 375.00 = 2,000.70. Both are far below the IRS maximum. Traditional puts in more
+    # for the same take-home, so it wins below 22%. When the dollars are the same either way it wins only below
+    # 22% x 6.62 / 7.61 = 19.13%, the ordinary account against the plan over 30 years, so the last 3% stay Roth.
+    held = {**MODEST, **RETIREMENT, "tax.dollars_at_rate": None, "tax.next_rate": None, "contributions.type": "best",
+            "paycheck.minimum": 2000}
+    below, above = plan({**held, "retirement.tax_rate": 20.5}), plan({**held, "retirement.tax_rate": 23.5})
+    assert runs(below) == [(16, 26)] and runs(below, "traditional_percent") == [(13, 26)]
+    assert runs(above) == runs(above, "roth_percent") == [(13, 26)]
+    assert [p["break_even_percent"] for p in below["kinds"]["slices"] + above["kinds"]["slices"]] == [22, 22]
+    assert [c["choice"] for c in below["kinds"]["choices"]] == ["all traditional", "this plan"]  # Roth cannot give 16%
+    reached = plan({**held, "paycheck.minimum": 0})
+    assert reached["kinds"]["slices"][0]["break_even_percent"] == 19.13 and len(reached["kinds"]["choices"]) == 3
+
+
+def test_best_gives_more_only_when_traditional_is_the_better_type():
+    # 1,200 allows 40% Roth or 47% traditional, as worked out above, and the IRS maximum is reached either way.
+    for rate, most, kind in ((5, 47, "traditional_percent"), (40, 40, "roth_percent")):
+        result = plan({**MODEST, **RETIREMENT, "contributions.type": "best", "paycheck.minimum": 1200,
+                       "retirement.tax_rate": rate})
+        assert runs(result)[0][0] == most and runs(result, kind) == runs(result)
 
 
 def test_traditional_contributed_earlier_uses_up_the_top_bracket():
@@ -283,6 +350,8 @@ def test_rules_that_always_hold(base, tax):
     if tax:  # the stub is a share of one paycheck
         usual = base["pay.salary"] / PERIODS[base["pay.frequency"]]
         tax = {**tax, "paycheck.take_home": tax["paycheck.take_home"] * usual}
+    if base["plan.match"] == "5%":  # after-tax needs the match in dollars
+        base = {**base, "contributions.after_tax": 0}
     s = settings({**base, **tax})
     result = build_plan(s)
     yours = row(result)["contributed"]
@@ -292,7 +361,7 @@ def test_rules_that_always_hold(base, tax):
     assert yours <= room + 0.01
     assert extra <= s.after_tax + 0.01
     if extra:
-        assert s.contributed_so_far + yours + extra + (row(result)["match"] or 0) <= s.total_limit + 0.01
+        assert s.contributed_so_far + yours + extra + row(result)["match"] <= s.total_limit + 0.01
     for p in result["paychecks"]:
         assert 0 <= p["percent"] <= p["percent"] + p["after_tax_percent"] <= s.max_percent
         if s.type:
@@ -316,3 +385,81 @@ def test_recommended_is_never_beaten(base, match, yearly_return):
     need = min_percent(s.tiers)
     if sum(p["gross"] for p in result["paychecks"]) * need / 100 <= s.irs_max - s.contributed_so_far - 0.5:
         assert min(p["percent"] for p in result["paychecks"]) >= need
+
+
+# Every schedule and every mix of traditional and Roth, with its own arithmetic. Pay is 4,000 a paycheck, 2,900 of it
+# take-home with nothing contributed, so 1% is 40.
+
+@hypothesis_settings(max_examples=60, deadline=None)
+@given(st.integers(1, 3), st.integers(5, 6), st.sampled_from(["none", "100c:2%", "100c:3%+50c:2%", "50c:4%"]),
+       st.floats(0, 220), st.sampled_from([120, 520, 30000]), st.sampled_from([(24, 1e9, 0), (30, 1000, 12), (22, 3000, 12)]),
+       st.sampled_from([0, 10, 18, 21, 23, 29, 45]), st.sampled_from([0, 20, 30]))
+def test_best_against_every_schedule_and_mix_under_a_minimum(count, cap, match, spare, room, tax, later, years):
+    rate, top, below = tax
+    result = plan({"pay.salary": 104000, "pay.paychecks_left": count, "plan.irs_max": room, "plan.max_percent": cap,
+                   "plan.match": match, "contributions.type": "best", "tax.rate": rate, "tax.dollars_at_rate": top,
+                   "tax.next_rate": below, "paycheck.take_home": 2900, "paycheck.contributed_percent": 0,
+                   "paycheck.minimum": 2900 - spare, "retirement.tax_rate": later, "retirement.years_away": years})
+    tiers = [(int(width), float(cents) / 100) for cents, width in (part.rstrip("%").split("c:") for part in match.split("+")
+                                                                   if part != "none")]
+    inside = 1.07 ** years
+    outside = 1 + (inside - 1) * 0.85
+
+    def tax_saved(traditional):
+        return (min(traditional, top) * rate + max(0, traditional - top) * below) / 100
+
+    def match_on(mix):
+        total = 0
+        for traditional, roth in mix:
+            left = 40 * (traditional + roth)
+            for width, cents in tiers:
+                total += min(left, 40 * width) * cents
+                left -= min(left, 40 * width)
+        return total
+
+    def worth(mix):
+        """In retirement, after tax, with any take-home above the minimum invested outside the plan."""
+        put_in, traditional = sum(40 * (t + r) for t, r in mix), sum(40 * t for t, _ in mix)
+        taxed_later = traditional + match_on(mix)
+        return ((put_in + match_on(mix) - taxed_later * later / 100) * inside
+                + (tax_saved(traditional) - put_in) * outside)
+
+    one = [(t, r) for t in range(cap + 1) for r in range(cap + 1 - t)
+           if 2900 - 40 * (t + r) + tax_saved(40 * t * 26) / 26 >= 2900 - spare - 1e-6]
+    every = [mix for mix in itertools.product(one, repeat=count) if sum(40 * (t + r) for t, r in mix) <= room + 1e-6]
+    got = tuple((p["traditional_percent"], p["roth_percent"]) for p in result["paychecks"])
+    assert got in every
+    most_match = max(match_on(mix) for mix in every)
+    assert match_on(got) >= most_match - 1e-6
+    # Among the plans with that match, none is worth more by over half a percent of pay a paycheck.
+    assert worth(got) >= max(worth(mix) for mix in every if match_on(mix) >= most_match - 1e-6) - 20 * inside * count
+
+
+@hypothesis_settings(max_examples=150, deadline=None)
+@given(st.integers(2, 4), st.sampled_from(["100c:1%+50c:2%", "100c:3%+50c:2%", "25c:5%", "3%"]),
+       st.sampled_from(["none", "year-end", "every-check"]), st.sampled_from([0, 10000, 25000]), st.integers(100, 3000),
+       st.integers(-500, 700), st.sampled_from([0, 15, 40]))
+@example(2, "100c:1%+50c:2%", "none", 10000, 200, 78, 0)
+def test_best_never_earns_less_match_than_roth(count, match, true_up, bonus, room, spare, later):
+    # Uneven pay and scarce room: a higher traditional limit must not let one paycheck crowd out another's match.
+    low = {"pay.salary": 120000, "pay.frequency": "monthly", "pay.paychecks_left": count, "plan.irs_max": room,
+           "pay.bonuses": [{"paycheck": 2, "amount": bonus}] if bonus else [], "plan.match": match,
+           "plan.true_up": true_up, **TAX, **RETIREMENT, "retirement.tax_rate": later, "paycheck.take_home": 7000,
+           "paycheck.contributed_percent": 0, "paycheck.minimum": 7000 - spare}
+
+    def earned(kind):
+        s = settings({**low, "contributions.type": kind})
+        got = build_plan(s)["paychecks"]
+        paid, catch_up = compute_match([p["gross"] for p in got], [p["gross"] * p["percent"] / 100 for p in got], s.tiers, s.true_up)
+        return sum(paid) + catch_up
+
+    assert earned("best") >= earned("roth") - 0.05
+
+
+def test_break_even_when_no_type_can_give_more():
+    # Regular paychecks are already below the minimum, so they give nothing. The bonus paycheck gives the plan's
+    # own 5% either way, so both types put in the same dollars and the tax saved is invested outside.
+    result = plan({**MODEST, **RETIREMENT, "contributions.type": "best", "plan.max_percent": 5, "pay.paychecks_left": 3,
+                   "pay.bonuses": [{"paycheck": 3, "amount": 20000}], "paycheck.minimum": 5000})
+    assert [p["percent"] for p in result["paychecks"]] == [0, 0, 5]
+    assert result["kinds"]["slices"][0]["break_even_percent"] == 19.13

@@ -1,6 +1,6 @@
 """How much of each paycheck to contribute."""
 from planner.errors import EPS
-from planner.match import tier_rate
+from planner.match import match_for, min_percent, tier_rate
 
 
 def regular_pay(salary, periods, left, raises=()):
@@ -44,11 +44,23 @@ def growth_factors(count, periods, annual_return):
     return [(1 + annual_return) ** ((count - 1 - i) / periods) for i in range(count)]
 
 
-def schedules(pays, room, caps, tiers, true_up, factors):
-    """The recommended percents, and two alternatives to compare against."""
+def schedules(pays, eligible, room, caps, tiers, true_up, factors):
+    """The recommended percents, and two alternatives to compare against.
+
+    eligible is the part of each paycheck the match may count.
+    """
+    # With room for the match minimum on every paycheck, pay past the IRS limit is valued as if it were matched,
+    # in case the plan applies the limit to each paycheck. That is only a hedge, so it does not get scarce room.
+    need = min_percent(tiers)
+    if sum(pay * min(need, cap) for pay, cap in zip(pays, caps)) / 100 <= room + EPS:
+        eligible = pays
+
     def most_profit(i, p):
         # Year-end value of $1 put here: the dollar plus its match, both grown.
-        return (-(1 + tier_rate(p, tiers)) * factors[i], i, p)
+        rate, step = tier_rate(p, tiers), pays[i] / 100
+        if eligible[i] != pays[i]:
+            rate = (match_for(eligible[i], step * (p + 1), tiers) - match_for(eligible[i], step * p, tiers)) / step
+        return (-(1 + rate) * factors[i], i, p)
 
     def level(i, p):
         return (p, i)
