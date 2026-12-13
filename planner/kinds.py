@@ -1,5 +1,6 @@
 """Traditional, Roth and after-tax contributions compared."""
 from dataclasses import dataclass
+from math import inf
 
 from planner.errors import EPS
 
@@ -46,10 +47,10 @@ def after_tax_value(dollars, converted, retirement):
     return grown if converted else grown - max(0.0, grown - dollars) * retirement.tax_rate
 
 
-def best_split(tax, already, pays, percents, retirement, least=None):
+def best_split(tax, already, pays, percents, retirement, least=None, most=inf):
     """How many of each paycheck's percents should be traditional, earliest paychecks first.
 
-    least is how many must be traditional whatever the retirement guess.
+    least is how many must be traditional whatever the retirement guess. most is the traditional dollars allowed.
     """
     def gain(dollars):
         return value_at_retirement(0, dollars, tax.saved(dollars, already), retirement)
@@ -57,6 +58,7 @@ def best_split(tax, already, pays, percents, retirement, least=None):
     split = list(least or [0] * len(pays))
     total = sum(pay * p / 100 for pay, p in zip(pays, split))
     for i, pay in enumerate(pays):
-        while split[i] < percents[i] and gain(total + pay / 100) > gain(total) + EPS:
+        while (split[i] < percents[i] and total + pay / 100 <= most + EPS
+               and gain(total + pay / 100) > gain(total) + EPS):
             split[i], total = split[i] + 1, total + pay / 100
     return split

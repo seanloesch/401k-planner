@@ -40,7 +40,10 @@ def test_money_and_table():
     ({**TAX, "paycheck.take_home": 4000, "paycheck.contributed_percent": 5}, ["Take-home is estimated from your pay stub"]),
     ({"contributions.after_tax": 5000, "plan.total_limit": 75000}, ["% after-tax", "After-tax contributions: $"]),
     ({"pay.contributed_so_far": 25000}, ["Warnings:", "April 15"]),
-    ({"plan.match_cap": 3000}, ["3,000.00", "26/26", "yearly cap of $3,000.00"])])
+    ({"plan.match_cap": 3000}, ["3,000.00", "26/26", "yearly cap of $3,000.00"]),
+    ({**TAX, "pay.salary": 104000, "plan.irs_max": 32500, "plan.max_percent": 50, "contributions.type": "traditional",
+      "contributions.traditional_max": 24500},
+     ["Paycheck 13: 12% traditional + 38% Roth", "Paychecks 14-15: 50% Roth", "most traditional allowed", "24,480.00"])])
 def test_text_shows(changes, expected):
     text = render(plan(changes))
     assert text.isascii()

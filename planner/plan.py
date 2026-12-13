@@ -1,4 +1,5 @@
 """Puts the pieces together into one plan."""
+from datetime import date
 from itertools import groupby
 from math import inf
 
@@ -6,7 +7,7 @@ from planner.errors import EPS
 from planner.kinds import after_tax_value, best_split, break_even, value_at_retirement
 from planner.match import compute_match, eligible_pay, full_match_checks, min_percent
 from planner.paydays import may_be_paid_last_year
-from planner.schedule import allocate, bonus_pay, earliest, growth_factors, regular_pay, schedules
+from planner.schedule import allocate, bonus_pay, earliest, fill, growth_factors, in_order, regular_pay, schedules
 from planner.tax import take_home
 
 
@@ -15,8 +16,8 @@ def dollars(pays, percents):
 
 
 def wages_so_far(s):
-    """Pay before the first paycheck in the plan, assuming the current salary since January."""
-    return max(0, s.periods - s.left) * s.salary / s.periods
+    """Pay before the first paycheck in the plan. Without paid_so_far, the current salary since January."""
+    return max(0, s.periods - s.left) * s.salary / s.periods if s.paid_so_far is None else s.paid_so_far
 
 
 def cash_left(s, pay, traditional, taxed):
@@ -25,25 +26,30 @@ def cash_left(s, pay, traditional, taxed):
 
 
 def most_percent(s, pay, traditional, taxed, pretax):
-    """The most that can be added to one paycheck's percents and still leave the minimum take-home."""
+    """The most that can be added to one paycheck's percents and still leave the minimum take-home.
+
+    pretax is how many of the added percents may be traditional. They come first.
+    """
     spare = s.max_percent - traditional - taxed
     if s.stub is None:
         return spare
-    return next((p for p in range(spare, 0, -1) if cash_left(s, pay, traditional + p * pretax, taxed + p * (not pretax))
-                 >= s.stub.minimum - EPS), 0)
+    return next((p for p in range(spare, 0, -1) if cash_left(
+        s, pay, traditional + min(p, pretax), taxed + max(0, p - pretax)) >= s.stub.minimum - EPS), 0)
 
 
-def compare_kinds(s, contributed, chosen, held_back, roth_fits):
+def compare_kinds(s, contributed, allowed, chosen, held_back, roth_fits):
     """What traditional saves now, when it wins, and what each choice is worth in retirement.
 
-    held_back: take-home pay, not the IRS maximum, limits contributions, so the tax traditional saves can go
-    into the plan. roth_fits: as many dollars, all Roth, would still leave the minimum take-home.
+    allowed: the most of `contributed` that may be traditional. held_back: take-home pay, not the IRS maximum, limits
+    contributions, so the tax traditional saves can go into the plan. roth_fits: as many dollars, all Roth, would
+    still leave the minimum take-home.
     """
     slices = [{"dollars": round(size, 2), "saves_percent": round(rate * 100, 2),
                "break_even_percent": round(break_even(rate, None if held_back else s.retirement) * 100, 2)}
-              for size, rate in s.tax.slices(contributed, s.traditional_so_far)]
+              for size, rate in s.tax.slices(allowed, s.traditional_so_far)]
     choices = []
-    for name, traditional in ([("all Roth", 0.0)] * roth_fits + [("all traditional", contributed)]
+    for name, traditional in ([("all Roth", 0.0)] * roth_fits
+                              + [("all traditional" if allowed == contributed else "most traditional allowed", allowed)]
                               + [("this plan", chosen)] * bool(s.type)):
         saved = s.tax.saved(traditional, s.traditional_so_far)
         choices.append({
@@ -53,8 +59,14 @@ def compare_kinds(s, contributed, chosen, held_back, roth_fits):
     return {"slices": slices, "choices": choices}
 
 
-def find_warnings(s, pays, eligible, caps, contributions, after_tax, match_left, matched):
+def find_warnings(s, pays, eligible, caps, contributions, after_tax, match_left, matched, today):
     found = []
+    if s.dates and s.dates[0].year < today.year:
+        found.append(f"pay.next_payday {s.dates[0]} is in a past year, so this plan is for {s.dates[0].year}.")
+    for name, value in (("growth", s.yearly_return), ("retirement", s.retirement.yearly_return if s.retirement else 0)):
+        if 0 < abs(value) < 0.01:
+            found.append(f"{name}.yearly_return is {value * 100:g}%. If you meant {value * 1e4:g}%, "
+                         f"write {value * 1e4:g}.")
     total_in = sum(contributions)
     room = s.irs_max - s.contributed_so_far
     if room < -EPS:
@@ -112,26 +124,50 @@ def find_warnings(s, pays, eligible, caps, contributions, after_tax, match_left,
     return found
 
 
-def build_plan(s):
+def build_plan(s, today=None):
     pays = [regular + bonus for regular, bonus in zip(regular_pay(s.salary, s.periods, s.left, s.raises),
                                                       bonus_pay(s.left, s.bonuses))]
     eligible = eligible_pay(pays, wages_so_far(s), s.pay_limit)
     room = max(0.0, s.irs_max - s.contributed_so_far)
     factors = growth_factors(s.left, s.periods, s.yearly_return)
     match_left = inf if s.match_cap is None else max(0.0, s.match_cap - s.matched_so_far)
-    roth_caps, pretax_caps = ([most_percent(s, pay, 0, 0, pretax) for pay in pays] for pretax in (False, True))
+    roth_caps, pretax_caps = ([most_percent(s, pay, 0, 0, pretax) for pay in pays] for pretax in (0, s.max_percent))
+    # Traditional dollars still allowed. They go to the earliest paychecks, and the rest are Roth.
+    allowed = inf if s.traditional_max is None else max(0.0, s.traditional_max - s.traditional_so_far)
+    need = min_percent(s.tiers)
+
+    def fewest(pay, p):
+        """The fewest traditional percents that leave the minimum take-home when a paycheck gives p."""
+        return next((t for t in range(p) if cash_left(s, pay, t, p - t) >= s.stub.minimum - EPS), p) if s.stub else 0
 
     def draft(caps):
         """(caps, the schedules under them, the traditional percents of the recommended one)."""
-        options = schedules(pays, eligible, room, caps, s.tiers, s.true_up,
-                            growth_factors(s.left, s.periods, max(0.0, s.yearly_return)), match_left)
-        percents = options["recommended"]
-        if s.type != "best":
-            return caps, options, percents if s.type == "traditional" else [0] * s.left
-        # The fewest traditional percents that leave the minimum take-home.
-        least = [next((t for t in range(p) if cash_left(s, pay, t, p - t) >= s.stub.minimum - EPS), p) if s.stub else 0
-                 for pay, p in zip(pays, percents)]
-        return caps, options, best_split(s.tax, s.traditional_so_far, pays, percents, s.retirement, least)
+        while True:
+            options = schedules(pays, eligible, room, caps, s.tiers, s.true_up,
+                                growth_factors(s.left, s.periods, max(0.0, s.yearly_return)), match_left)
+            percents = options["recommended"]
+            traditional = kept = [0] * s.left
+            if s.type in ("traditional", "best"):
+                # What each paycheck needs to earn its match under the minimum is kept for it. Then traditional
+                # takes all it can, and best what the minimum needs before it weighs the rest.
+                kept = allocate(pays, allowed, [fewest(pay, min(p, need)) for pay, p in zip(pays, percents)], earliest)
+                wanted = percents if s.type == "traditional" else [fewest(pay, p) for pay, p in zip(pays, percents)]
+                traditional = fill(pays, allowed, in_order(pays, wanted, earliest), kept)
+            if s.type == "best":
+                traditional = best_split(s.tax, s.traditional_so_far, pays, percents, s.retirement, traditional,
+                                         allowed)
+            if allowed == inf or not s.stub:
+                return caps, options, traditional
+            # Roth leaves less take-home, so a paycheck past the limit on traditional dollars can give less. Lower
+            # its cap to what it can give with the dollars the paychecks before it leave and those after it keep.
+            fits, left = [], allowed - sum(dollars(pays, kept))
+            for pay, pre, own, cap in zip(pays, traditional, kept, caps):
+                left += pay * own / 100
+                fits.append(min(cap, most_percent(s, pay, 0, 0, int((left + EPS) // (pay / 100)))))
+                left -= pay * pre / 100
+            if fits == caps:
+                return caps, options, traditional
+            caps = fits
 
     def score(draft):
         """Match first, then worth in retirement on equal take-home: what is not contributed is invested in an
@@ -149,7 +185,6 @@ def build_plan(s):
     if s.type == "best" and most != roth_caps:
         # Giving more means more of it has to be traditional. Stopping where Roth does, or where the match
         # does, may be worth more in retirement, but is taken only if it earns as much match.
-        need = min_percent(s.tiers)
         chosen = max(chosen, draft([max(roth, min(cap, need)) for roth, cap in zip(roth_caps, most)]),
                      draft(roth_caps), key=score)
     caps, options, traditional = chosen
@@ -176,13 +211,14 @@ def build_plan(s):
     paid, later = compute_match(eligible, contributions, s.tiers, s.true_up, match_left)
 
     held_back = sum(dollars(pays, caps)) < room - EPS and pretax_caps != roth_caps
-    kinds = compare_kinds(s, sum(contributions), sum(dollars(pays, traditional)), held_back,
+    kinds = compare_kinds(s, sum(contributions), sum(dollars(pays, allocate(pays, allowed, percents, earliest))),
+                          sum(dollars(pays, traditional)), held_back,
                           sum(dollars(pays, roth_caps)) >= sum(contributions) - EPS) if s.tax else None
 
     after_tax = [0] * s.left
     if s.after_tax:
         total_room = s.total_limit - s.contributed_so_far - sum(contributions) - s.matched_so_far - sum(paid) - later
-        spare = [most_percent(s, pay, pre, p - pre, False) for pay, p, pre in zip(pays, percents, traditional)]
+        spare = [most_percent(s, pay, pre, p - pre, 0) for pay, p, pre in zip(pays, percents, traditional)]
         after_tax = allocate(pays, max(0.0, min(s.after_tax, total_room)), spare, earliest)
     extra = dollars(pays, after_tax)
 
@@ -218,4 +254,5 @@ def build_plan(s):
         "after_tax": {"contributed": round(sum(extra), 2), "value_at_retirement": round(
             after_tax_value(sum(extra), s.after_tax_converted_to_roth, s.retirement), 2) if s.retirement else None}
         if s.after_tax else None,
-        "warnings": find_warnings(s, pays, eligible, caps, contributions, extra, match_left, sum(paid) + later)}
+        "warnings": find_warnings(s, pays, eligible, caps, contributions, extra, match_left, sum(paid) + later,
+                                  today or date.today())}
