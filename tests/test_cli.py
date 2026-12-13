@@ -71,7 +71,8 @@ def test_set_changes_one_value(capsys):
 @pytest.mark.parametrize("argv", [
     [], ["missing.toml"], [EXAMPLE, "extra"], [EXAMPLE, "--nope"], [EXAMPLE, "--set"], [EXAMPLE, "--set", "pay.salary"],
     [EXAMPLE, "--set", "pay.salary=-1"], [EXAMPLE, "--set", "pay.salry=1"], [EXAMPLE, "--js"],
-    [EXAMPLE, "--set", "tax.state=4"]])
+    [EXAMPLE, "--set", "tax.state=4"],
+    [EXAMPLE, "--set", "plan.match=5%", "--set", "contributions.after_tax=5000", "--set", "plan.total_limit=75000"]])
 def test_bad_input_is_one_line_and_nonzero(capsys, argv):
     code, out, err = run(capsys, *argv)
     assert code == 2 and out == ""

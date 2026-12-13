@@ -213,6 +213,8 @@ def build(data):
         (min_percent(s.tiers) > s.max_percent,
          f"the match needs {min_percent(s.tiers)}% but plan.max_percent is {s.max_percent}"),
         (s.after_tax and s.total_limit is None, "contributions.after_tax needs plan.total_limit"),
+        (s.after_tax and not s.rate_known,
+         'contributions.after_tax needs the match rate: write plan.match in cents, such as "100c:5%", not "5%"'),
         (s.traditional_so_far > s.contributed_so_far,
          "contributions.traditional_so_far is more than pay.contributed_so_far"),
         (s.type == "best" and not (s.tax and s.retirement),

@@ -94,6 +94,7 @@ def test_values_on_the_edge_are_fine(name, value, expected):
     ({"pay.next_payday": date(2027, 1, 15)}, ["either next_payday or paychecks_left"]),
     ({"pay.frequency": "monthly", "pay.paychecks_left": 14}, ["1-13", "monthly"]),
     ({"contributions.after_tax": 100}, ["total_limit"]),
+    ({"contributions.after_tax": 100, "plan.total_limit": 75000, "plan.match": "5%"}, ["after_tax needs the match rate", "100c:5%"]),
     ({"contributions.traditional_so_far": 100}, ["traditional_so_far"]),
     ({"contributions.type": "best"}, ["[tax]", "[retirement]"]),
     ({**TAX, "contributions.type": "best"}, ["[retirement]"]),

@@ -23,10 +23,10 @@ For `example.toml`, a salary of 85,000, it starts with what to set and when:
 
 ```text
 Set your contribution to:
-  Paychecks 1-8 (2027-01-15 to 2027-04-23): 49% traditional
-  Paycheck 9 (2027-05-07): 30% traditional + 19% Roth
-  Paychecks 10-14 (2027-05-21 to 2027-07-16): 49% Roth
-  Paycheck 15 (2027-07-30): 39% Roth
+  Paychecks 1-7 (2027-01-15 to 2027-04-09): 50% traditional
+  Paycheck 8 (2027-04-23): 48% traditional + 2% Roth
+  Paychecks 9-14 (2027-05-07 to 2027-07-16): 4% traditional + 46% Roth
+  Paycheck 15 (2027-07-30): 25% Roth
   Paychecks 16-26 (2027-08-13 to 2027-12-31): 5% Roth
 Room left unused: $0.00
 ```
@@ -35,8 +35,8 @@ Then it lists every paycheck, compares the schedule with two others, and shows w
 
 ```text
          Schedule        You     Match  Later true-up  Full-match checks   Growth*   Profit*
-      recommended  25,500.00  3,400.00           0.00              26/26  1,281.09  4,681.09
-maximum then zero  25,500.00  2,092.31           0.00              16/26  1,290.32  3,382.63
+      recommended  25,500.00  3,400.00           0.00              26/26  1,290.40  4,690.40
+maximum then zero  25,500.00  2,092.31           0.00              16/26  1,300.94  3,393.25
              even  25,500.00  3,400.00           0.00              26/26    961.21  4,361.21
 ```
 
@@ -158,8 +158,13 @@ From one recent regular pay stub, without a bonus. This adds take-home pay to th
 - **When:** each 1% of each paycheck is valued at what it would be worth at year-end, match and growth included. The
   most valuable ones are filled first. Tax is not part of this, because your tax for the year does not depend on when
   you contribute.
-- **Which type:** traditional saves tax at today's rate, Roth saves it at your rate in retirement. The plan already
-  contributes all it can, so the tax that traditional saves is assumed to be invested in an ordinary account.
+- **Which type:** traditional saves tax at today's rate, Roth saves it at your rate in retirement. When the plan
+  takes the same dollars either way, the tax that traditional saves is assumed to be invested in an ordinary account.
+  When your take-home minimum is the limit, that tax saving lets a paycheck give more, so the two rates are compared
+  directly. `best` never gives up match to stay Roth.
+- **Pay above `pay_limit`:** if there is room for the match minimum on every paycheck, the schedule keeps it going
+  after the limit, in case your plan applies the limit to each paycheck. If room is short, it goes to the paychecks
+  that earn the match.
 
 ## Limits
 
